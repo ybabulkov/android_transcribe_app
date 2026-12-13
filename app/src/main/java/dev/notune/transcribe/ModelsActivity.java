@@ -37,7 +37,7 @@ import java.util.Locale;
 
 /**
  * Lets the user pick the speech model: the built-in Parakeet model (not in
- * F-Droid builds), or any transcribe.cpp GGUF model imported from a locally
+ * F-Droid builds), or a transcribe.cpp GGUF or bgmasr ONNX model imported from a locally
  * downloaded file. Import goes through the system file picker (SAF), so the
  * app itself needs no internet or storage permission — download links are
  * only *shown* here and open in the browser. Without any model, the screen
@@ -79,6 +79,8 @@ public class ModelsActivity extends AppCompatActivity {
         }
     }
 
+    // TODO: Set this when a direct download for the converted bgmasr model is published.
+    private static final String BGMASR_DOWNLOAD_URL = null;
     private static final ModelLink[] MODEL_LINKS = {
             new ModelLink("Parakeet TDT 110M", R.string.model_desc_parakeet110m, "135 MB",
                     "https://huggingface.co/handy-computer/parakeet-tdt_ctc-110m-gguf/resolve/main/parakeet-tdt_ctc-110m-Q8_0.gguf"),
@@ -115,6 +117,9 @@ public class ModelsActivity extends AppCompatActivity {
         importBar = findViewById(R.id.import_progress);
         importText = findViewById(R.id.txt_import);
         importButton = findViewById(R.id.btn_import);
+        if (!BuildConfig.SUPPORTS_BGMASR_ONNX) {
+            importButton.setText(R.string.models_import_gguf);
+        }
         languageSpinner = findViewById(R.id.spinner_language);
 
         importButton.setOnClickListener(v -> {
@@ -397,11 +402,14 @@ public class ModelsActivity extends AppCompatActivity {
                 return row;
             }
         };
-        new MaterialAlertDialogBuilder(this)
+        MaterialAlertDialogBuilder dialog = new MaterialAlertDialogBuilder(this)
                 .setTitle(R.string.models_links_title)
                 .setAdapter(adapter, (d, which) -> openInBrowser(links.get(which).url))
-                .setPositiveButton(android.R.string.ok, null)
-                .show();
+                .setPositiveButton(android.R.string.ok, null);
+        if (BuildConfig.SUPPORTS_BGMASR_ONNX) {
+            dialog.setView(R.layout.model_links_bgmasr);
+        }
+        dialog.show();
     }
 
     private void openInBrowser(String url) {
@@ -424,12 +432,16 @@ public class ModelsActivity extends AppCompatActivity {
         String name = queryDisplayName(uri);
         long size = querySize(uri);
 
-        if (name == null || !ModelStore.isGguf(name)) {
+        if (!ModelStore.isModelFile(name)) {
             new MaterialAlertDialogBuilder(this)
                     .setTitle(R.string.models_import_bad_title)
                     .setMessage(R.string.models_import_bad_body)
                     .setPositiveButton(android.R.string.ok, null)
                     .show();
+            return;
+        }
+        if (ModelStore.isOnnxModel(name) && !BuildConfig.SUPPORTS_BGMASR_ONNX) {
+            snackbar(getString(R.string.models_import_onnx_unavailable));
             return;
         }
         if (size > 0 && getFilesDir().getUsableSpace() < size + FREE_SPACE_MARGIN) {

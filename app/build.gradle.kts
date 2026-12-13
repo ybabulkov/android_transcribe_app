@@ -18,8 +18,8 @@ android {
         applicationId = "dev.notune.transcribe.mod"
         minSdk = 26
         targetSdk = 36
-        versionCode = 24
-        versionName = "0.2.3-mod.1"
+        versionCode = 25
+        versionName = "0.2.4-mod.1"
         ndk {
             abiFilters += targetAbis
         }
@@ -32,10 +32,16 @@ android {
     productFlavors {
         create("standard") {
             dimension = "distribution"
+            buildConfigField("boolean", "SUPPORTS_BGMASR_ONNX", "true")
         }
         create("fdroid") {
             dimension = "distribution"
+            buildConfigField("boolean", "SUPPORTS_BGMASR_ONNX", "false")
         }
+    }
+
+    buildFeatures {
+        buildConfig = true
     }
 
     signingConfigs {
@@ -83,6 +89,7 @@ android {
             // Already stripped of debug info by cargoNdkBuild; AGP's stripping
             // would also remove the function names native crash traces show.
             keepDebugSymbols += "**/*.so"
+            excludes += "**/libonnxruntime4j_jni.so"
         }
     }
 
@@ -108,6 +115,8 @@ if (!isBundle) {
 dependencies {
     // Material Components (Material 3 / Material You). Pulls in AppCompat.
     implementation("com.google.android.material:material:1.12.0")
+    // Rust loads libonnxruntime.so directly; F-Droid ships no prebuilt runtime.
+    "standardImplementation"("com.microsoft.onnxruntime:onnxruntime-android:1.32.0")
 
     // Local JVM unit tests (ModelStore, PendingSwitchState).
     testImplementation("junit:junit:4.13.2")

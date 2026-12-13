@@ -20,6 +20,7 @@ public class ModelStoreTest {
     private static final String FALLBACK = "Parakeet 0.6B";
     private static final String CANARY = "canary-1b-v2-Q8_0.gguf";
     private static final String PARAKEET = "parakeet-ultra-Q8_0.gguf";
+    private static final String BGMASR = "bgmasr-bg-int8.onnx";
 
     @Rule public TemporaryFolder tmp = new TemporaryFolder();
     private File dir;
@@ -56,6 +57,29 @@ public class ModelStoreTest {
     @Test
     public void shortLabel_extensionIsCaseInsensitive() {
         assertEquals("Canary 1B v2 Q8", ModelStore.shortModelLabel("canary-1b-v2-Q8_0.GGUF", FALLBACK));
+    }
+
+    @Test
+    public void bgmasr_labelAndLanguage() {
+        assertEquals("BG+", ModelStore.shortModelLabel(BGMASR, FALLBACK));
+        assertEquals("BG+", ModelStore.shortModelLabel("BGMASR-bg-int8.ONNX", FALLBACK));
+        assertEquals("Example", ModelStore.shortModelLabel("example.ONNX", FALLBACK));
+        assertFalse(ModelStore.isCanaryModel("canary-bgmasr.onnx"));
+        assertFalse(ModelStore.needsExplicitLanguage(BGMASR));
+    }
+
+    @Test
+    public void modelFiles_includeOnnxForStandardAndKeepGgufInBothFlavors() throws Exception {
+        tmp.newFile(CANARY);
+        tmp.newFile("bgmasr-bg-int8.ONNX");
+        tmp.newFile("copy.onnx.part");
+        tmp.newFolder("folder.onnx");
+        assertTrue(ModelStore.isModelFile(BGMASR));
+        assertTrue(ModelStore.isModelFile(CANARY));
+        assertFalse(ModelStore.isModelFile("copy.onnx.part"));
+        assertEquals(Arrays.asList("bgmasr-bg-int8.ONNX", CANARY),
+                ModelStore.importedModelsInDir(dir, true));
+        assertEquals(Arrays.asList(CANARY), ModelStore.importedModelsInDir(dir, false));
     }
 
     @Test

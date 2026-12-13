@@ -173,6 +173,16 @@ Under **Manage speech models** (or the ⚙ chip) you can import any [transcribe.
 
 **Supported languages (Canary / Parakeet):** Bulgarian, Croatian, Czech, Danish, Dutch, English, Estonian, Finnish, French, German, Greek, Hungarian, Italian, Latvian, Lithuanian, Maltese, Polish, Portuguese, Romanian, Slovak, Slovenian, Spanish, Swedish, Russian, Ukrainian. Whisper models add many more.
 
+#### Bulgarian speech with bgmasr
+
+The standard build supports `bgmasr-bg-int8.onnx`, a 357 MB ONNX conversion of [monydochev/bgmasr](https://huggingface.co/monydochev/bgmasr). It transcribes Bulgarian offline and writes numbers as words.
+
+If you have the converted file, open **Manage speech models**, tap **Import model file**, select the `.onnx`, then choose the **BG+** chip. The F-Droid build supports GGUF imports only.
+
+| Desktop evaluation | Clips | Word error rate |
+|---|---:|---:|
+| bgmasr int8, FLEURS Bulgarian, greedy CTC | 60 | 9.63% |
+
 ---
 
 ## 🔒 Privacy

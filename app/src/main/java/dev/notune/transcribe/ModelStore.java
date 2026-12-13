@@ -15,7 +15,7 @@ import java.util.Map;
 
 /**
  * Which speech models the app can use: the bundled Canary model (absent in
- * F-Droid builds) and GGUF files imported into {@code files/models/}. The
+ * F-Droid builds) and models imported into {@code files/models/}. The
  * selection is the {@code active_model} marker file read by the Rust engine
  * loader: the file name of an imported model, absent/empty = bundled model.
  */
@@ -55,7 +55,7 @@ public final class ModelStore {
                 String[] names = ctx.getAssets().list(BUILTIN_ASSET_DIR);
                 if (names != null) {
                     for (String name : names) {
-                        if (isGguf(name)) found = true;
+                        if (name.toLowerCase(Locale.ROOT).endsWith(".gguf")) found = true;
                     }
                 }
             } catch (IOException e) {
@@ -78,8 +78,14 @@ public final class ModelStore {
 
     /** File names of the imported models, sorted for display. */
     public static List<String> importedModels(Context ctx) {
+        return importedModelsInDir(modelsDir(ctx), BuildConfig.SUPPORTS_BGMASR_ONNX);
+    }
+
+    static List<String> importedModelsInDir(File modelsDir, boolean supportsOnnx) {
         List<String> names = new ArrayList<>();
-        File[] files = modelsDir(ctx).listFiles((dir, name) -> isGguf(name));
+        File[] files = modelsDir.listFiles(file -> file.isFile()
+                && isModelFile(file.getName())
+                && (supportsOnnx || !isOnnxModel(file.getName())));
         if (files != null) {
             for (File f : files) names.add(f.getName());
         }
@@ -87,8 +93,13 @@ public final class ModelStore {
         return names;
     }
 
-    static boolean isGguf(String name) {
-        return name.toLowerCase(Locale.ROOT).endsWith(".gguf");
+    static boolean isModelFile(String name) {
+        return name != null && (name.toLowerCase(Locale.ROOT).endsWith(".gguf")
+                || isOnnxModel(name));
+    }
+
+    static boolean isOnnxModel(String name) {
+        return name.toLowerCase(Locale.ROOT).endsWith(".onnx");
     }
 
     /** The selected imported model, or "" for the bundled one. */
@@ -171,7 +182,8 @@ public final class ModelStore {
 
     /** True for Canary models, which cannot run without an explicit language. */
     public static boolean isCanaryModel(String fileName) {
-        return fileName != null && fileName.toLowerCase(Locale.ROOT).contains("canary");
+        return fileName != null && !isOnnxModel(fileName)
+                && fileName.toLowerCase(Locale.ROOT).contains("canary");
     }
 
     /**
@@ -209,7 +221,8 @@ public final class ModelStore {
     public static String shortModelLabel(String fileName, String builtinFallback) {
         if (fileName == null || fileName.isEmpty()) return builtinFallback;
         String base = fileName;
-        if (base.toLowerCase(Locale.ROOT).endsWith(".gguf")) {
+        if (isOnnxModel(base) && base.toLowerCase(Locale.ROOT).contains("bgmasr")) return "BG+";
+        if (isModelFile(base)) {
             base = base.substring(0, base.length() - 5);
         }
         String[] tokens = base.replace('_', ' ').replace('-', ' ').trim().split("\\s+");

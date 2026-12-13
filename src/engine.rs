@@ -1,9 +1,9 @@
-//! Loads and serves the speech-to-text engine (transcribe.cpp, GGUF models).
+//! Loads and serves GGUF and bgmasr ONNX speech models.
 //!
 //! The engine is a process-wide singleton behind `Arc<Mutex<..>>`: a
 //! transcribe.cpp session may only be used by one thread at a time, which the
 //! mutex guarantees. Model selection is read from marker files in filesDir
-//! (written by `ModelsActivity`): an imported GGUF if one is selected, the
+//! (written by `ModelsActivity`): an imported model if one is selected, the
 //! bundled model otherwise — with the bundled model as fallback if the
 //! imported one fails to load.
 
@@ -15,9 +15,9 @@ use std::time::SystemTime;
 use jni::objects::{GlobalRef, JObject};
 use jni::JNIEnv;
 
-use crate::assets;
+use crate::{assets, ctc_engine::CtcEngine};
 
-/// File in filesDir naming the imported GGUF (a file under `models/`) to use
+/// File in filesDir naming the imported model (a file under `models/`) to use
 /// instead of the bundled model. Absent or empty = bundled model.
 const ACTIVE_MODEL_FILE: &str = "active_model";
 /// File in filesDir with an optional language hint — a locale like `en-US`
@@ -64,34 +64,48 @@ pub fn exceeds_one_run(samples: &[f32]) -> bool {
     samples.len() > MAX_RUN_SAMPLES
 }
 
-/// A loaded transcribe.cpp session plus the options applied to every run.
+enum Backend {
+    Transcribe {
+        session: transcribe_cpp::Session,
+        task: transcribe_cpp::Task,
+        run_ext: Option<transcribe_cpp::RunExtension>,
+        whisper_turbo: bool,
+    },
+    Ctc(CtcEngine),
+}
+
+/// A loaded session plus the options applied to every run.
 pub struct Engine {
-    session: transcribe_cpp::Session,
+    backend: Backend,
     language: Option<String>,
-    task: transcribe_cpp::Task,
-    /// Family-specific decode options attached to every run; `None` for
-    /// models that don't take the whisper run extension.
-    run_ext: Option<transcribe_cpp::RunExtension>,
-    /// Status reported once loading succeeded; carries a warning when the
-    /// translate setting can't do what the user expects with this model.
-    ready_status: &'static str,
+    translate: bool,
     /// True for models without an automatic language mode (Canary): an
     /// empty/auto hint is replaced with the last explicit language.
     needs_language: bool,
 }
 
+fn is_onnx_model(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("onnx"))
+}
+
 /// True for models that cannot run without a language hint (Canary). Mirrors
 /// `ModelStore.isCanaryModel`.
 fn model_needs_language(model_path: &Path) -> bool {
-    model_path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .is_some_and(|n| n.to_ascii_lowercase().contains("canary"))
+    !is_onnx_model(model_path)
+        && model_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.to_ascii_lowercase().contains("canary"))
 }
 
 /// The language to run with: `language`, or for a model that needs one and
 /// got none, the last explicitly chosen language (Bulgarian by default).
-fn effective_language(needs_language: bool, language: Option<String>, files_dir: &Path) -> Option<String> {
+fn effective_language(
+    needs_language: bool,
+    language: Option<String>,
+    files_dir: &Path,
+) -> Option<String> {
     if language.is_some() || !needs_language {
         return language;
     }
@@ -115,6 +129,21 @@ impl Engine {
         }
         let needs_language = model_needs_language(model_path);
         let language = effective_language(needs_language, language, files_dir);
+        let backend = if is_onnx_model(model_path) {
+            Backend::Ctc(CtcEngine::load(model_path, threads as usize)?)
+        } else {
+            Self::load_gguf(model_path, translate, threads)?
+        };
+        Ok(Self {
+            backend,
+            language,
+            translate,
+            needs_language,
+        })
+    }
+
+    fn load_gguf(model_path: &Path, translate: bool, threads: i32) -> Result<Backend, String> {
+        check_cpu_features()?;
         let model = transcribe_cpp::Model::load(model_path).map_err(|e| e.to_string())?;
         // Translation is gated on the model's capabilities: models without it
         // (e.g. Parakeet) silently keep transcribing, so the setting can stay
@@ -131,18 +160,8 @@ impl Engine {
             }
             transcribe_cpp::Task::Transcribe
         };
-        // Silently doing something other than what the translate switch says
-        // looks like a bug (still-untranslated subtitles), so say it in the
-        // status. Whisper Turbo is special-cased: it advertises translation
-        // but was distilled without translation data — verified on-device to
-        // keep transcribing German as German with task=Translate.
-        let ready_status = if translate && task == transcribe_cpp::Task::Transcribe {
-            "Ready (this model can't translate)"
-        } else if translate && model.variant().contains("turbo") {
-            "Ready (note: Whisper Turbo translates poorly; use another Whisper)"
-        } else {
-            "Ready"
-        };
+        // Whisper Turbo advertises translation but was distilled without it.
+        let whisper_turbo = model.variant().contains("turbo");
         // Whisper's stock recipe re-decodes a chunk at up to five higher
         // temperatures when its quality gates fail, so one noisy chunk can
         // cost several full decodes. For an interactive app a single greedy
@@ -174,14 +193,38 @@ impl Engine {
             ..Default::default()
         };
         let session = model.session_with(&options).map_err(|e| e.to_string())?;
-        Ok(Engine {
+        Ok(Backend::Transcribe {
             session,
-            language,
             task,
             run_ext,
-            ready_status,
-            needs_language,
+            whisper_turbo,
         })
+    }
+
+    fn ready_status(&self) -> &'static str {
+        match &self.backend {
+            Backend::Ctc(_)
+            | Backend::Transcribe {
+                task: transcribe_cpp::Task::Transcribe,
+                ..
+            } if self.translate => "Ready (this model can't translate)",
+            Backend::Transcribe {
+                whisper_turbo: true,
+                ..
+            } if self.translate => {
+                "Ready (note: Whisper Turbo translates poorly; use another Whisper)"
+            }
+            Backend::Ctc(_)
+                if self.language.as_deref().is_some_and(|lang| {
+                    !lang
+                        .get(..2)
+                        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("bg"))
+                }) =>
+            {
+                "Ready (Bulgarian-only model)"
+            }
+            _ => "Ready",
+        }
     }
 
     /// Transcribes 16 kHz mono f32 samples to text. Input longer than
@@ -214,14 +257,23 @@ impl Engine {
     /// locales/short codes, English-only models take none). The degraded
     /// value is kept so later runs skip the rejected attempts.
     fn run(&mut self, samples: &[f32]) -> Result<String, String> {
+        let (session, task, run_ext) = match &mut self.backend {
+            Backend::Ctc(engine) => return engine.transcribe(samples),
+            Backend::Transcribe {
+                session,
+                task,
+                run_ext,
+                ..
+            } => (session, *task, run_ext),
+        };
         loop {
             let opts = transcribe_cpp::RunOptions {
                 language: self.language.clone(),
-                task: self.task,
-                family: self.run_ext.clone(),
+                task,
+                family: run_ext.clone(),
                 ..Default::default()
             };
-            match self.session.run(samples, &opts) {
+            match session.run(samples, &opts) {
                 Ok(t) => return Ok(t.text),
                 // Some model families stop a decode that hit its length
                 // budget or started repeating itself; the text up to that
@@ -248,15 +300,13 @@ impl Engine {
 }
 
 /// Holds the loaded engine singleton.
-static GLOBAL_ENGINE: Lazy<Mutex<Option<Arc<Mutex<Engine>>>>> =
-    Lazy::new(|| Mutex::new(None));
+static GLOBAL_ENGINE: Lazy<Mutex<Option<Arc<Mutex<Engine>>>>> = Lazy::new(|| Mutex::new(None));
 
 /// The settings the loaded engine was built from, and where they live.
 /// Comparing against the files on disk before transcribing makes any user of
 /// the engine pick up a changed model or language, whichever screen changed
 /// it, instead of keeping the old one until the process dies.
-static LOADED_CONFIG: Lazy<Mutex<Option<(PathBuf, EngineConfig)>>> =
-    Lazy::new(|| Mutex::new(None));
+static LOADED_CONFIG: Lazy<Mutex<Option<(PathBuf, EngineConfig)>>> = Lazy::new(|| Mutex::new(None));
 
 #[derive(Debug, Clone, PartialEq)]
 struct EngineConfig {
@@ -385,6 +435,17 @@ pub fn get_engine() -> Option<Arc<Mutex<Engine>>> {
     GLOBAL_ENGINE.lock().unwrap().clone()
 }
 
+/// The loaded engine's ready text, or `None` if no engine is loaded. Never
+/// blocks: the engine mutex is held for a whole transcription, so while one
+/// runs this reports a plain "Ready" instead of waiting for it.
+fn loaded_ready_status() -> Option<&'static str> {
+    get_engine().map(|engine| match engine.try_lock() {
+        Ok(guard) => guard.ready_status(),
+        Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner().ready_status(),
+        Err(std::sync::TryLockError::WouldBlock) => "Ready",
+    })
+}
+
 /// Number of voice-input transcriptions (keyboard, popup, speech service,
 /// shared files) waiting for or using the engine. All features share one
 /// engine, which runs one transcription at a time, so live subtitles yield to
@@ -467,7 +528,9 @@ fn transcribe_guarded(engine: &Arc<Mutex<Engine>>, samples: Vec<f32>) -> Result<
     let audio_secs = samples.len() as f64 / 16_000.0;
     let started = std::time::Instant::now();
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let mut guard = engine.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut guard = engine
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         guard.transcribe(samples)
     }))
     .unwrap_or_else(|_| {
@@ -547,8 +610,8 @@ pub fn ensure_loaded_from_thread(
     }
 
     // Fast path: already loaded
-    if is_engine_loaded() {
-        notify("Ready");
+    if let Some(status) = loaded_ready_status() {
+        notify(status);
         return Ok(());
     }
 
@@ -556,8 +619,9 @@ pub fn ensure_loaded_from_thread(
     let mut state = lock.lock().unwrap();
 
     // Re-check under lock
-    if is_engine_loaded() {
-        notify("Ready");
+    if let Some(status) = loaded_ready_status() {
+        drop(state);
+        notify(status);
         return Ok(());
     }
 
@@ -568,22 +632,22 @@ pub fn ensure_loaded_from_thread(
             while *state == LoadState::Loading {
                 state = cvar.wait(state).unwrap();
             }
+            let failure = match &*state {
+                LoadState::Failed(msg) => Some(msg.clone()),
+                _ => None,
+            };
             drop(state);
 
-            if is_engine_loaded() {
-                notify("Ready");
+            if let Some(status) = loaded_ready_status() {
+                notify(status);
                 Ok(())
             } else {
-                let msg = "Model failed to load".to_string();
+                let msg = failure.unwrap_or_else(|| "Model failed to load".to_string());
                 notify(&format!("Error: {}", msg));
                 Err(msg)
             }
         }
-        LoadState::Done => {
-            notify("Ready");
-            Ok(())
-        }
-        LoadState::Idle | LoadState::Failed(_) => {
+        LoadState::Idle | LoadState::Done | LoadState::Failed(_) => {
             // We take ownership of loading (retry on previous failure)
             *state = LoadState::Loading;
             drop(state);
@@ -695,14 +759,9 @@ fn read_config(path: &Path) -> Option<String> {
 /// text (`ModelStore.NO_MODEL_STATUS`) to show its translated hint instead.
 const NO_MODEL_STATUS: &str = "Error: no speech model installed";
 
-/// Performs the model load: the selected imported GGUF if any (falling back
+/// Performs the model load: the selected imported model if any (falling back
 /// to the bundled model on failure), otherwise the bundled model.
 fn do_load(env: &mut JNIEnv, context: &JObject) -> Result<(), String> {
-    if let Err(msg) = check_cpu_features() {
-        notify_status(env, context, &format!("Error: {}", msg));
-        return Err(msg);
-    }
-
     let files_dir = assets::files_dir(env, context).map_err(|e| {
         let msg = format!("Failed to resolve filesDir: {}", e);
         notify_status(env, context, &format!("Error: {}", msg));
@@ -719,7 +778,7 @@ fn do_load(env: &mut JNIEnv, context: &JObject) -> Result<(), String> {
         notify_status(env, context, &format!("Loading model {}...", name));
         match Engine::load(&path, language.clone(), &files_dir, translate, threads) {
             Ok(engine) => {
-                let status = engine.ready_status;
+                let status = engine.ready_status();
                 *GLOBAL_ENGINE.lock().unwrap() = Some(Arc::new(Mutex::new(engine)));
                 *LOADED_CONFIG.lock().unwrap() = Some((files_dir, config));
                 notify_status(env, context, status);
@@ -747,6 +806,11 @@ fn do_load(env: &mut JNIEnv, context: &JObject) -> Result<(), String> {
         return Err(NO_MODEL_STATUS.trim_start_matches("Error: ").to_string());
     }
 
+    if let Err(msg) = check_cpu_features() {
+        notify_status(env, context, &format!("Error: {msg}"));
+        return Err(msg);
+    }
+
     notify_status(env, context, "Checking assets...");
 
     let path = assets::extract_builtin_model(env, context).map_err(|e| {
@@ -768,7 +832,7 @@ fn do_load(env: &mut JNIEnv, context: &JObject) -> Result<(), String> {
 
     match Engine::load(&path, language, &files_dir, translate, threads) {
         Ok(engine) => {
-            let status = engine.ready_status;
+            let status = engine.ready_status();
             *GLOBAL_ENGINE.lock().unwrap() = Some(Arc::new(Mutex::new(engine)));
             *LOADED_CONFIG.lock().unwrap() = Some((files_dir, builtin_config));
             notify_status(env, context, status);
