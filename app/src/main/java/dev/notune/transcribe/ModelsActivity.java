@@ -150,6 +150,37 @@ public class ModelsActivity extends AppCompatActivity {
 
         refreshList();
         syncLanguageForActiveModel();
+        installBundledModels();
+    }
+
+    /** True while a bundled model is being copied (survives activity recreation). */
+    private static boolean bundledCopyRunning;
+
+    /** Copies ONNX models baked into the APK into the models folder (once each). */
+    private void installBundledModels() {
+        if (bundledCopyRunning) return;
+        List<String> pending = ModelStore.pendingBundledModels(this);
+        if (pending.isEmpty()) return;
+        String name = pending.get(0);
+        String asset = ModelStore.BUNDLED_ASSET_DIR + "/" + name;
+        long size;
+        try (android.content.res.AssetFileDescriptor fd = getAssets().openFd(asset)) {
+            size = fd.getLength();
+        } catch (IOException e) {
+            size = -1; // compressed asset: no length, indeterminate progress
+        }
+        if (size > 0 && getFilesDir().getUsableSpace() < size + FREE_SPACE_MARGIN) {
+            snackbar(getString(R.string.models_import_no_space));
+            return;
+        }
+        bundledCopyRunning = true;
+        copyModel(() -> getAssets().open(asset), name, size, ok -> {
+            bundledCopyRunning = false;
+            if (ok) {
+                ModelStore.markBundledInstalled(this, name);
+                installBundledModels();
+            }
+        });
     }
 
     // --- Language selection -------------------------------------------------
@@ -453,6 +484,16 @@ public class ModelsActivity extends AppCompatActivity {
     }
 
     private void importModel(Uri uri, String name, long size) {
+        copyModel(() -> getContentResolver().openInputStream(uri), name, size, null);
+    }
+
+    private interface StreamOpener {
+        InputStream open() throws IOException;
+    }
+
+    /** Copies a model into the models folder with progress; onDone runs on the UI thread. */
+    private void copyModel(StreamOpener opener, String name, long size,
+                           java.util.function.Consumer<Boolean> onDone) {
         importButton.setEnabled(false);
         importArea.setVisibility(View.VISIBLE);
         importBar.setIndeterminate(size <= 0);
@@ -465,7 +506,7 @@ public class ModelsActivity extends AppCompatActivity {
 
         new Thread(() -> {
             boolean ok = false;
-            try (InputStream in = getContentResolver().openInputStream(uri);
+            try (InputStream in = opener.open();
                  OutputStream out = new FileOutputStream(tmp)) {
                 byte[] buf = new byte[1024 * 1024];
                 long copied = 0;
@@ -503,6 +544,7 @@ public class ModelsActivity extends AppCompatActivity {
                 } else {
                     snackbar(getString(R.string.models_import_failed));
                 }
+                if (onDone != null) onDone.accept(success);
             });
         }, "model-import").start();
     }

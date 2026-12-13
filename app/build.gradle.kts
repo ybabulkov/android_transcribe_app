@@ -18,8 +18,8 @@ android {
         applicationId = "dev.notune.transcribe.mod"
         minSdk = 26
         targetSdk = 36
-        versionCode = 25
-        versionName = "0.2.4-mod.1"
+        versionCode = 26
+        versionName = "0.2.4-mod.2"
         ndk {
             abiFilters += targetAbis
         }
@@ -28,6 +28,11 @@ android {
     // "standard" (GitHub releases, Google Play) ships the Canary model;
     // "fdroid" is the same app without it: F-Droid builds everything from
     // source, so users import a model they downloaded in their browser.
+    // Stored uncompressed so a bundled ONNX model can be streamed out quickly.
+    androidResources {
+        noCompress += "onnx"
+    }
+
     flavorDimensions += "distribution"
     productFlavors {
         create("standard") {
@@ -110,6 +115,27 @@ if (!isBundle) {
     android.sourceSets.getByName("standard") {
         assets.srcDirs(rootProject.file("model_assets/src/main/assets"))
     }
+}
+
+// Optional: -PbundleOnnx=/path/to/bgmasr-bg-int8.onnx bakes an ONNX model into
+// the standard APK under assets/bundled-models/. ModelsActivity copies it into
+// the models folder on first open, so it shows up like an imported model.
+// The model file stays out of git; builds without the property are unchanged.
+val bundleOnnx = (project.findProperty("bundleOnnx") as String?)?.let { file(it) }
+if (bundleOnnx != null) {
+    require(bundleOnnx.isFile && bundleOnnx.name.endsWith(".onnx")) {
+        "bundleOnnx must point to an existing .onnx file: $bundleOnnx"
+    }
+    val bundledDir = layout.buildDirectory.dir("generated/bundledModels").get().asFile
+    val stageBundledModel by tasks.registering(Copy::class) {
+        from(bundleOnnx)
+        into(File(bundledDir, "bundled-models"))
+    }
+    android.sourceSets.getByName("standard") {
+        assets.srcDirs(bundledDir)
+    }
+    tasks.matching { it.name.matches(Regex("(merge|generate)Standard\\w*Assets")) }
+        .configureEach { dependsOn(stageBundledModel) }
 }
 
 dependencies {

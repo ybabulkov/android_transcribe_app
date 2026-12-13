@@ -66,6 +66,46 @@ public final class ModelStore {
         return builtin;
     }
 
+    /** Asset directory of ONNX models baked in with -PbundleOnnx (app/build.gradle.kts). */
+    static final String BUNDLED_ASSET_DIR = "bundled-models";
+
+    /**
+     * Bundled ONNX models not yet copied to {@link #modelsDir}. Each is offered
+     * once: after it has been copied (or was already there) a marker file keeps
+     * a later delete from bringing it back.
+     */
+    public static List<String> pendingBundledModels(Context ctx) {
+        List<String> pending = new ArrayList<>();
+        if (!BuildConfig.SUPPORTS_BGMASR_ONNX) return pending;
+        try {
+            String[] names = ctx.getAssets().list(BUNDLED_ASSET_DIR);
+            if (names == null) return pending;
+            for (String name : names) {
+                if (!isOnnxModel(name) || bundledMarker(ctx, name).exists()) continue;
+                if (new File(modelsDir(ctx), name).exists()) {
+                    markBundledInstalled(ctx, name);
+                } else {
+                    pending.add(name);
+                }
+            }
+        } catch (IOException e) {
+            Log.w(TAG, "Failed to list bundled ONNX models", e);
+        }
+        return pending;
+    }
+
+    public static void markBundledInstalled(Context ctx, String name) {
+        try {
+            bundledMarker(ctx, name).createNewFile();
+        } catch (IOException e) {
+            Log.w(TAG, "Failed to mark bundled model " + name, e);
+        }
+    }
+
+    private static File bundledMarker(Context ctx, String name) {
+        return new File(ctx.getFilesDir(), ".bundled-" + name);
+    }
+
     public static boolean hasAnyModel(Context ctx) {
         return hasBuiltinModel(ctx) || !importedModels(ctx).isEmpty();
     }
