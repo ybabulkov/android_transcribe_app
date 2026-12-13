@@ -169,7 +169,9 @@ fn ctc_greedy(
                 best = id;
             }
         }
-        if best >= 2 && best != previous {
+        // "▁|" is a segment separator the model emits at abrupt breaks
+        // between utterances; it is never part of the text.
+        if best >= 2 && best != previous && vocab[best].trim_start_matches('▁') != "|" {
             text.push_str(&vocab[best]);
         }
         previous = best;
@@ -196,6 +198,14 @@ mod tests {
             "здравей здравей здравей! свят"
         );
         assert_eq!(ctc_greedy(&[0.0; 5], 1, 5, &vocab).unwrap(), "");
+
+        let piped = parse_vocab(r#"["<blank>","<unk>","▁а","▁|","▁б"]"#).unwrap();
+        let ids = [2, 3, 4];
+        let mut scores = vec![0.0; ids.len() * piped.len()];
+        for (frame, id) in ids.iter().enumerate() {
+            scores[frame * piped.len() + id] = 1.0;
+        }
+        assert_eq!(ctc_greedy(&scores, ids.len(), piped.len(), &piped).unwrap(), "а б");
         assert_eq!(ctc_greedy(&[], 0, 5, &vocab).unwrap(), "");
         assert!(ctc_greedy(&scores, ids.len(), 4, &vocab).is_err());
         assert!(ctc_greedy(&scores, ids.len() + 1, 5, &vocab).is_err());
