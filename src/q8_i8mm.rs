@@ -293,9 +293,6 @@ mod arm {
     }
 }
 
-#[cfg(target_arch = "aarch64")]
-pub(crate) use arm::has_i8mm;
-
 /// Compares the kernel with a plain scalar product on random matrices of odd
 /// and even sizes. Runs on ARM only: `cargo test` on a PC skips it.
 #[cfg(all(test, target_arch = "aarch64"))]
@@ -304,7 +301,7 @@ mod tests {
 
     #[test]
     fn matches_scalar_product() {
-        assert!(has_i8mm(), "needs a CPU with i8mm");
+        assert!(arm::has_i8mm(), "needs a CPU with i8mm");
         let mut seed = 1u32;
         let mut random = move || {
             seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
