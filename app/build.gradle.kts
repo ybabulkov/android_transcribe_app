@@ -18,8 +18,8 @@ android {
         applicationId = "dev.notune.transcribe.mod"
         minSdk = 26
         targetSdk = 36
-        versionCode = 28
-        versionName = "0.2.4-mod.4"
+        versionCode = 29
+        versionName = "0.2.4-mod.5"
         ndk {
             abiFilters += targetAbis
         }

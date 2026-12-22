@@ -34,8 +34,9 @@ public class RecordingService extends Service {
     private static final String ACTION_STOP = "dev.notune.transcribe.STOP_RECORDING";
     private static final String ACTION_COPY = "dev.notune.transcribe.COPY_TEXT";
     private static final String EXTRA_TEXT = "text";
-    private static final int MAX_ATTEMPTS = 10;
-    private static final long RETRY_DELAY = 200; // ms
+    private static final int FAST_ATTEMPTS = 30;
+    private static final long FAST_RETRY_DELAY = 100; // ms
+    private static final long SLOW_RETRY_DELAY = 1000; // ms
 
     private enum Phase { IDLE, RECORDING, PROCESSING }
 
@@ -43,11 +44,11 @@ public class RecordingService extends Service {
     private static Phase phase = Phase.IDLE;
     private static long startedAt;
     private static RecordingService instance;
+    private static final Handler handler = new Handler(Looper.getMainLooper());
+    private static int attempts;
 
-    private final Handler handler = new Handler(Looper.getMainLooper());
     private PowerManager.WakeLock wakeLock;
     private boolean inForeground;
-    private int attempts;
 
     /** Call when a recording starts, while the keyboard is visible. Harmless if repeated. */
     static void recording(Context context) {
@@ -60,6 +61,20 @@ public class RecordingService extends Service {
             instance.updateNotification();
             return;
         }
+        attempts = 0;
+        request(context.getApplicationContext());
+    }
+
+    /**
+     * Asks for the foreground state until Android grants it. It refuses while
+     * the keyboard's window isn't on screen, and a recording that starts by
+     * itself starts just before that (onWindowShown() precedes the window).
+     * Android decides in startService(): repeating only startForeground()
+     * would get the first answer again for 10 seconds.
+     */
+    private static void request(Context context) {
+        handler.removeCallbacksAndMessages(null);
+        if (phase != Phase.RECORDING || (instance != null && instance.inForeground)) return;
         try {
             // Not startForegroundService(): that crashes the app if Android
             // then refuses the foreground state.
@@ -67,6 +82,8 @@ public class RecordingService extends Service {
         } catch (IllegalStateException e) {
             Log.w(TAG, "Android refused the recording service", e);
         }
+        handler.postDelayed(() -> request(context),
+                ++attempts <= FAST_ATTEMPTS ? FAST_RETRY_DELAY : SLOW_RETRY_DELAY);
     }
 
     /** The recording has ended; its text is still being worked on. */
@@ -78,6 +95,7 @@ public class RecordingService extends Service {
 
     static void end() {
         phase = Phase.IDLE;
+        handler.removeCallbacksAndMessages(null);
         if (instance != null) instance.finish();
     }
 
@@ -127,15 +145,12 @@ public class RecordingService extends Service {
         if (phase == Phase.IDLE) {
             finish();
         } else if (!inForeground) {
-            handler.removeCallbacksAndMessages(null);
-            attempts = 0;
             goForeground();
         }
         return START_NOT_STICKY;
     }
 
     private void goForeground() {
-        if (phase == Phase.IDLE) return;
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 startForeground(NOTIFICATION_ID, notification(),
@@ -144,15 +159,10 @@ public class RecordingService extends Service {
                 startForeground(NOTIFICATION_ID, notification());
             }
             inForeground = true;
+            handler.removeCallbacksAndMessages(null);
             wakeLock.acquire();
         } catch (RuntimeException e) {
-            // The keyboard's window may not count as visible yet when the
-            // recording starts by itself as the keyboard opens.
-            if (++attempts >= MAX_ATTEMPTS) {
-                Log.w(TAG, "No recording in the background", e);
-            } else {
-                handler.postDelayed(this::goForeground, RETRY_DELAY);
-            }
+            Log.w(TAG, "No recording in the background yet, attempt " + attempts + ": " + e);
         }
     }
 
@@ -162,7 +172,6 @@ public class RecordingService extends Service {
     }
 
     private void finish() {
-        handler.removeCallbacksAndMessages(null);
         if (wakeLock.isHeld()) wakeLock.release();
         inForeground = false;
         stopForeground(true);
@@ -221,7 +230,6 @@ public class RecordingService extends Service {
 
     @Override
     public void onDestroy() {
-        handler.removeCallbacksAndMessages(null);
         if (wakeLock.isHeld()) wakeLock.release();
         if (instance == this) instance = null;
         super.onDestroy();
