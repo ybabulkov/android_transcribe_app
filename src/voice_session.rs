@@ -5,12 +5,12 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use jni::objects::{GlobalRef, JObject};
+use jni::objects::{GlobalRef, JClass, JObject, JString};
 use jni::{JNIEnv, JavaVM};
 
 use crate::endpoint::Endpointer;
 use crate::engine;
-use crate::last_recording;
+use crate::recording::{self, RecordingWriter};
 
 // --- Optional auto-stop endpointing ------------------------------------------
 /// Trailing silence after speech that triggers auto-stop.
@@ -31,6 +31,8 @@ pub struct VoiceSessionState {
     /// True while the current recording runs; flipped off on stop/cancel so
     /// the auto-stop monitor (if any) exits.
     pub session_active: Arc<AtomicBool>,
+    /// Saves the running recording to disk as it grows.
+    writer: Option<RecordingWriter>,
 }
 
 pub(crate) fn notify_status(env: &mut JNIEnv, obj: &JObject, msg: &str) {
@@ -59,6 +61,15 @@ fn notify_text(env: &mut JNIEnv, obj: &JObject, text: &str) -> jni::errors::Resu
     Ok(())
 }
 
+/// `None` for a null string.
+pub(crate) fn path_from_java(env: &mut JNIEnv, path: &JString) -> Option<PathBuf> {
+    if path.is_null() {
+        return None;
+    }
+    let path: String = env.get_string(path).ok()?.into();
+    Some(PathBuf::from(path))
+}
+
 pub fn init_session(env: JNIEnv, target: JObject) -> VoiceSessionState {
     android_logger::init_once(
         android_logger::Config::default().with_max_level(log::LevelFilter::Info),
@@ -75,6 +86,7 @@ pub fn init_session(env: JNIEnv, target: JObject) -> VoiceSessionState {
         target_ref: target_ref.clone(),
         last_level_sent: Arc::new(Mutex::new(std::time::Instant::now())),
         session_active: Arc::new(AtomicBool::new(false)),
+        writer: None,
     };
 
     // Load engine in background
@@ -88,11 +100,12 @@ pub fn init_session(env: JNIEnv, target: JObject) -> VoiceSessionState {
     state
 }
 
-/// Begin microphone capture. With `auto_stop` set, a monitor thread watches
+/// Begin microphone capture, saving the audio to `save_to` as it comes in
+/// (kept even if the recording is canceled). With `auto_stop` set, a monitor thread watches
 /// for trailing silence after speech (or a no-speech timeout) and invokes the
 /// Java-side `onAutoStop()` callback, which is expected to stop the recording
 /// the same way a manual tap would.
-pub fn start_recording(mut env: JNIEnv, state: &mut VoiceSessionState, auto_stop: bool) {
+pub fn start_recording(mut env: JNIEnv, state: &mut VoiceSessionState, auto_stop: bool, save_to: Option<PathBuf>) {
     let host = cpal::default_host();
     let device = match host.default_input_device() {
         Some(d) => d,
@@ -112,7 +125,9 @@ pub fn start_recording(mut env: JNIEnv, state: &mut VoiceSessionState, auto_stop
         buffer_size: cpal::BufferSize::Default,
     };
 
-    state.audio_buffer.lock().unwrap().clear();
+    // A fresh buffer, not a cleared one: the writer of the previous
+    // recording may still be saving its last second.
+    state.audio_buffer = Arc::new(Mutex::new(Vec::new()));
     let buffer_clone = state.audio_buffer.clone();
 
     // End any previous session's monitor, then arm a fresh flag.
@@ -167,6 +182,11 @@ pub fn start_recording(mut env: JNIEnv, state: &mut VoiceSessionState, auto_stop
         Ok(s) => {
             s.play().ok();
             state.stream = Some(SendStream(s));
+            state.writer = save_to.and_then(|path| {
+                RecordingWriter::start(path, state.audio_buffer.clone())
+                    .map_err(|e| log::error!("Could not start saving the recording: {e}"))
+                    .ok()
+            });
             notify_status(&mut env, state.target_ref.as_obj(), "Listening...");
 
             // Settings changed in the app since this process loaded the
@@ -224,15 +244,16 @@ pub fn start_recording(mut env: JNIEnv, state: &mut VoiceSessionState, auto_stop
     }
 }
 
-pub fn stop_recording(mut env: JNIEnv, state: &mut VoiceSessionState, save_to: Option<PathBuf>) {
+pub fn stop_recording(mut env: JNIEnv, state: &mut VoiceSessionState) {
     // Drop the stream to stop recording; end the auto-stop monitor if running.
     state.session_active.store(false, Ordering::SeqCst);
     state.stream = None;
 
-    let buffer = std::mem::take(&mut *state.audio_buffer.lock().unwrap());
+    let writer = state.writer.take();
+    let buffer = std::mem::take(&mut state.audio_buffer);
 
     // Guard against empty buffer (mic permission denied, instant stop, etc.)
-    if buffer.is_empty() {
+    if buffer.lock().unwrap().is_empty() {
         notify_status(
             &mut env,
             state.target_ref.as_obj(),
@@ -241,21 +262,41 @@ pub fn stop_recording(mut env: JNIEnv, state: &mut VoiceSessionState, save_to: O
         return;
     }
 
-    start_transcription(&mut env, state, AudioSource::Buffer(buffer, save_to));
+    start_transcription(&mut env, state, AudioSource::Buffer(buffer, writer));
 }
 
 pub fn transcribe_saved(mut env: JNIEnv, state: &mut VoiceSessionState, path: PathBuf) {
     start_transcription(&mut env, state, AudioSource::Saved(path));
 }
 
+/// [`transcribe_saved`] for a screen without a recording session of its own.
+#[no_mangle]
+pub unsafe extern "system" fn Java_dev_notune_transcribe_EngineBridge_transcribeRecordingNative(
+    mut env: JNIEnv,
+    _class: JClass,
+    target: JObject,
+    path: JString,
+) {
+    let (Some(path), Ok(jvm), Ok(target_ref)) = (
+        path_from_java(&mut env, &path),
+        env.get_java_vm(),
+        env.new_global_ref(&target),
+    ) else {
+        notify_status(&mut env, &target, WORKER_ERROR);
+        return;
+    };
+    if let Err(e) = spawn_transcription(Arc::new(jvm), target_ref, AudioSource::Saved(path)) {
+        log::error!("Could not start transcription worker: {e}");
+        notify_status(&mut env, &target, WORKER_ERROR);
+    }
+}
+
 enum AudioSource {
-    Buffer(Vec<f32>, Option<PathBuf>),
+    Buffer(Arc<Mutex<Vec<f32>>>, Option<RecordingWriter>),
     Saved(PathBuf),
 }
 
 static RUNNING: AtomicUsize = AtomicUsize::new(0);
-/// Recordings shorter than this (0.5 s at 16 kHz) are not saved for retry.
-const MIN_SAVED_SAMPLES: usize = 8_000;
 const WORKER_ERROR: &str = "Error: transcription failed unexpectedly, please try again";
 
 struct RunningTranscription;
@@ -293,27 +334,13 @@ fn spawn_transcription(
             let obj = target_ref.as_obj();
             let result = catch_unwind(AssertUnwindSafe(|| {
                 let buffer = match source {
-                    AudioSource::Buffer(buffer, save_to) => {
-                        // Keep only takes worth retrying, so an accidental
-                        // tap or pure silence doesn't replace the recording
-                        // the user may still want to retry.
-                        let worth_keeping = buffer.len() >= MIN_SAVED_SAMPLES
-                            && !crate::endpoint::speech_range(&buffer).is_empty();
-                        if let (Some(path), true) = (save_to, worth_keeping) {
-                            if let Err(e) = last_recording::save(&path, &buffer) {
-                                log::warn!("Could not save last recording: {e}");
-                            }
+                    AudioSource::Buffer(buffer, writer) => {
+                        if let Some(writer) = writer {
+                            writer.finish();
                         }
-                        Some(buffer)
+                        Some(std::mem::take(&mut *buffer.lock().unwrap()))
                     }
-                    AudioSource::Saved(path) => {
-                        let samples = last_recording::load(&path);
-                        if samples.is_none() && path.exists() {
-                            // Unreadable: remove it so Retry stops offering it.
-                            let _ = std::fs::remove_file(&path);
-                        }
-                        samples
-                    }
+                    AudioSource::Saved(path) => recording::load(&path),
                 };
 
                 let mut env = match jvm.attach_current_thread() {
@@ -365,6 +392,8 @@ fn spawn_transcription(
 pub fn cancel_recording(mut env: JNIEnv, state: &mut VoiceSessionState) {
     state.session_active.store(false, Ordering::SeqCst);
     state.stream = None;
-    state.audio_buffer.lock().unwrap().clear();
+    // Writes the rest of the audio to disk in the background.
+    state.writer = None;
+    state.audio_buffer = Default::default();
     notify_status(&mut env, state.target_ref.as_obj(), "Canceled");
 }

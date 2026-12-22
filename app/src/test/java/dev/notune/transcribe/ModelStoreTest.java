@@ -398,4 +398,17 @@ public class ModelStoreTest {
         p.queueModel(PARAKEET, PARAKEET, "", "bg-BG");
         assertNull(p.getPendingLanguage());
     }
+
+    @Test
+    public void englishLeavesTheBulgarianOnlyModelAndBulgarianReturnsToIt() {
+        java.util.List<String> imported = java.util.Arrays.asList("bgmasr.onnx", "whisper.gguf");
+        assertEquals("", ModelStore.modelForLanguage("en-US", "bgmasr.onnx", "", true, imported));
+        assertEquals("whisper.gguf",
+                ModelStore.modelForLanguage("en-US", "bgmasr.onnx", "", false, imported));
+        assertEquals("", ModelStore.modelForLanguage("en-US", "", "bgmasr.onnx", true, imported));
+        assertEquals("bgmasr.onnx",
+                ModelStore.modelForLanguage("bg-BG", "", "bgmasr.onnx", true, imported));
+        assertEquals("whisper.gguf",
+                ModelStore.modelForLanguage("bg-BG", "whisper.gguf", "deleted.onnx", true, imported));
+    }
 }

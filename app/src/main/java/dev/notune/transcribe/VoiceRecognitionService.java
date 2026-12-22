@@ -1,5 +1,6 @@
 package dev.notune.transcribe;
 
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.os.Build;
@@ -11,6 +12,7 @@ import android.speech.RecognitionService;
 import android.speech.SpeechRecognizer;
 import android.util.Log;
 
+import java.io.IOException;
 import java.util.ArrayList;
 
 /**
@@ -44,10 +46,12 @@ public class VoiceRecognitionService extends RecognitionService {
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     /** The session in progress, or null. Touched on the main thread only. */
     private Session session;
+    private RecordingStore recordings;
 
     @Override
     public void onCreate() {
         super.onCreate();
+        recordings = new RecordingStore(getFilesDir());
         try {
             initNative(this);
         } catch (Throwable t) {
@@ -78,7 +82,7 @@ public class VoiceRecognitionService extends RecognitionService {
         }
 
         try {
-            startListening(session);
+            startListening(session, recordings.audioFile(session.id).getPath());
         } catch (Throwable t) {
             Log.e(TAG, "startListening failed", t);
             session.onError(SpeechRecognizer.ERROR_CLIENT);
@@ -136,6 +140,7 @@ public class VoiceRecognitionService extends RecognitionService {
      */
     final class Session {
         private Callback callback;
+        final long id = recordings.newRecording(System.currentTimeMillis());
 
         Session(Callback callback) {
             this.callback = callback;
@@ -180,6 +185,7 @@ public class VoiceRecognitionService extends RecognitionService {
         }
 
         public void onResults(String text) {
+            saveTranscript(text);
             post(cb -> {
                 ArrayList<String> hypotheses = new ArrayList<>();
                 hypotheses.add(text);
@@ -192,7 +198,21 @@ public class VoiceRecognitionService extends RecognitionService {
         }
 
         public void onError(int errorCode) {
+            if (errorCode == SpeechRecognizer.ERROR_NO_MATCH && recordings.audioFile(id).exists()) {
+                saveTranscript("");
+            }
             post(cb -> cb.error(errorCode), true);
+        }
+
+        private void saveTranscript(String text) {
+            Context context = VoiceRecognitionService.this;
+            String model = ModelStore.activeModel(context);
+            try {
+                recordings.saveTranscript(id, text,
+                        ModelStore.spokenLanguage(model, ModelStore.activeLanguage(context)), model);
+            } catch (IOException e) {
+                Log.w(TAG, "Could not save the transcript", e);
+            }
         }
 
         /** Engine loading progress while finishing; UI-less here. */
@@ -204,7 +224,7 @@ public class VoiceRecognitionService extends RecognitionService {
     // --- Native methods (implemented in src/recog_service.rs) ----------------
 
     private native void initNative(VoiceRecognitionService service);
-    private native void startListening(Session session);
+    private native void startListening(Session session, String path);
     private native void stopListening();
     private native void cancelNative();
     private native void destroyNative();

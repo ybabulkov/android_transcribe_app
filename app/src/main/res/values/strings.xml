@@ -141,12 +141,13 @@
 
     <!-- Voice panel, keyboard, file transcription and live subtitles -->
     <string name="voice_listening">Listening… (tap to stop)</string>
+    <string name="voice_no_speech_retry">No speech recognized. Pick another language to try again, or tap here to close.</string>
     <string name="voice_no_speech">No speech recognized</string>
     <string name="voice_processing">Processing…</string>
     <string name="voice_need_mic">Microphone permission required.\nGrant it in the main app.</string>
     <string name="ime_tap_to_record">Tap to record</string>
     <string name="ime_tap_to_stop">Tap to stop</string>
-    <string name="ime_recording_discarded">Recording discarded</string>
+    <string name="ime_recording_kept">Stopped. The recording is in the history</string>
     <string name="ime_listening">Listening…</string>
     <string name="ime_need_mic">No microphone permission</string>
     <string name="ime_need_mic_hint">Open the app to grant it</string>
@@ -174,11 +175,26 @@
     <string name="subs_overlay_required">Live subtitles need the “Display over other apps” permission</string>
     <string name="subs_capture_denied">Screen capture was denied</string>
 
-    <string name="history_button_desc">Transcript history</string>
-    <string name="history_retry">Retry last recording</string>
-    <string name="history_clear">Clear</string>
-    <string name="history_clear_confirm">Tap again to clear</string>
-    <string name="history_close_desc">Close history</string>
-    <string name="history_empty">No transcripts yet</string>
+    <string name="history_button_desc">Recordings</string>
+    <string name="history_all">All recordings</string>
+    <string name="redo_in">Redo in %1$s</string>
+    <string name="transcribe">Transcribe</string>
+    <string name="transcribe_again">Transcribe again</string>
+    <string name="recording_not_transcribed">Not transcribed yet</string>
+    <string name="recordings_title">Recordings</string>
+    <string name="recordings_desc">Everything you dictate is saved on this phone, so you can transcribe it again in another language or model.</string>
+    <string name="recordings_info">Pick a model and language, then transcribe any recording again. Using %1$s; above %2$s the oldest audio is deleted.</string>
+    <string name="btn_recordings">Open recordings</string>
+    <string name="recording_play">Play</string>
+    <string name="recording_stop">Stop</string>
+    <string name="recording_play_failed">Could not play this recording</string>
+    <string name="recording_copy">Copy text</string>
+    <string name="recording_copied">Text copied</string>
+    <string name="recording_share">Share audio</string>
+    <string name="recording_delete">Delete</string>
+    <string name="recording_delete_title">Delete this recording?</string>
+    <string name="recording_delete_body">The audio and its text are removed from this phone.</string>
+    <string name="history_close_desc">Close recordings</string>
+    <string name="history_empty">No recordings yet</string>
     <string name="history_no_field">Tap a text field first</string>
 </resources>

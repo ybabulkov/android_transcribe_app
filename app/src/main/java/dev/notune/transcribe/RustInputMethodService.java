@@ -13,10 +13,7 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
-import android.text.TextUtils;
-import android.text.format.DateUtils;
 import android.util.Log;
-import android.util.TypedValue;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
@@ -24,7 +21,6 @@ import android.view.MotionEvent;
 import android.view.inputmethod.EditorInfo;
 import android.content.res.ColorStateList;
 import android.view.ContextThemeWrapper;
-import android.view.Gravity;
 import java.io.File;
 import java.io.IOException;
 
@@ -56,22 +52,21 @@ public class RustInputMethodService extends InputMethodService {
     private View inputView;
     private MicLevelView micLevelView;
     private View recordCircle;
-    private TranscriptHistory history;
-    private View mainArea;
-    private View historyButton;
+    private RecordingStore recordings;
+    /** The take being recorded or transcribed, else the latest one; 0 = none yet. */
+    private long currentTake;
+    private String takeModel = "";
+    private String takeLanguage = "";
+    /** What was last typed, so transcribing the same take again can replace it. */
+    private String committedText;
+    private long committedTake;
+    private TextView redoButton;
+    private android.widget.ImageView historyButton;
     private View historyPanel;
     private LinearLayout historyList;
-    private TextView historyRetry;
-    private TextView historyClear;
     private View historyEmpty;
     private boolean historyOpen;
-    private boolean clearArmed;
-    private final Runnable checkHistoryWorker = () -> {
-        if (historyOpen) {
-            recoverIfWorkerGone();
-            updateHistoryActions();
-        }
-    };
+    private static final int HISTORY_ROWS = 30;
     // Night flag the current input view was inflated with, so it can be rebuilt
     // if the theme preference changes while this process stays alive.
     private boolean viewIsNight = false;
@@ -88,13 +83,13 @@ public class RustInputMethodService extends InputMethodService {
     private QuickSwitchBarHelper quickSwitchBar;
     private final QuickSwitchBarHelper.Host quickSwitchHost = new QuickSwitchBarHelper.Host() {
         @Override
-        public boolean shouldDeferSwitch() {
-            return isRecording || isTranscribing;
+        public boolean isRecording() {
+            return isRecording;
         }
 
         @Override
-        public boolean discardRecordingForSwitch() {
-            return discardCapture();
+        public boolean isTranscribing() {
+            return isTranscribing;
         }
 
         @Override
@@ -114,18 +109,14 @@ public class RustInputMethodService extends InputMethodService {
         @Override
         public void onSwitchTapped() {
             // Like opening the keyboard: with auto-record on, a chip switch
-            // starts listening in the new language. Posted so it runs after
-            // the "Canceled" status of a just-discarded recording, which would
-            // otherwise mark the new recording as stopped.
-            if (!isAutoRecordEnabled()) return;
-            mainHandler.post(() -> {
-                if (windowVisible
-                        && checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
-                                == PackageManager.PERMISSION_GRANTED
-                        && ModelStore.hasAnyModel(RustInputMethodService.this)) {
-                    startListening();
-                }
-            });
+            // starts listening in the new language. Not while the history is
+            // open: there the chips pick what to transcribe an old take with.
+            if (isAutoRecordEnabled() && windowVisible && !historyOpen
+                    && checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
+                            == PackageManager.PERMISSION_GRANTED
+                    && ModelStore.hasAnyModel(RustInputMethodService.this)) {
+                startListening();
+            }
         }
 
         @Override
@@ -171,7 +162,7 @@ public class RustInputMethodService extends InputMethodService {
     public void onCreate() {
         super.onCreate();
         mainHandler = new Handler(Looper.getMainLooper());
-        history = new TranscriptHistory(new File(getFilesDir(), TranscriptHistory.FILE_NAME));
+        recordings = new RecordingStore(getFilesDir());
         Log.d(TAG, "Service onCreate");
         try {
             initNative(this);
@@ -223,22 +214,21 @@ public class RustInputMethodService extends InputMethodService {
             enterButton = view.findViewById(R.id.ime_enter);
             switchKeyboardButton = view.findViewById(R.id.ime_switch_keyboard);
             quickSwitchBar = new QuickSwitchBarHelper(view, pendingSwitch, quickSwitchHost);
-            mainArea = view.findViewById(R.id.ime_main_area);
             historyButton = view.findViewById(R.id.ime_history_button);
             historyPanel = view.findViewById(R.id.ime_history_panel);
             historyList = view.findViewById(R.id.history_list);
-            historyRetry = view.findViewById(R.id.history_retry);
-            historyClear = view.findViewById(R.id.history_clear);
             historyEmpty = view.findViewById(R.id.history_empty);
             historyButton.setOnClickListener(v -> setHistoryOpen(!historyOpen));
-            view.findViewById(R.id.history_close).setOnClickListener(v -> setHistoryOpen(false));
-            historyRetry.setOnClickListener(v -> retryFromHistory());
-            historyClear.setOnClickListener(v -> clearHistory());
+            view.findViewById(R.id.history_all).setOnClickListener(v ->
+                    startActivity(new Intent(this, RecordingsActivity.class)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)));
+            redoButton = view.findViewById(R.id.ime_redo);
+            redoButton.setOnClickListener(v -> redoInOtherLanguage());
             setHistoryOpen(false);
             historyButton.setEnabled(!isRecording);
 
-            // Tap: leave right away; a running recording is thrown away, not
-            // transcribed. Long press: transcribe it first, then leave.
+            // Tap: leave right away; a running recording is kept in the
+            // history but not transcribed. Long press: transcribe it first.
             switchKeyboardButton.setOnClickListener(v -> {
                 discardCapture();
                 switchAwayFromVoiceKeyboard();
@@ -335,10 +325,9 @@ public class RustInputMethodService extends InputMethodService {
 
             recordContainer.setOnClickListener(v -> {
                 // Stuck on "Processing" with no worker left: reset, and offer
-                // Retry instead of recording. Never start a recording in this
-                // same tap, or a new take would replace the stuck one's audio.
+                // to transcribe the take again instead of recording.
                 if (recoverIfWorkerGone()) {
-                    if (hasSavedRecording()) setHistoryOpen(true);
+                    setHistoryOpen(true);
                     return;
                 }
                 if (isTranscribing || (!isRecording && lastStatus.contains("Waiting"))) return;
@@ -395,14 +384,22 @@ public class RustInputMethodService extends InputMethodService {
      * long) transcription runs.
      */
     private void finishCapture() {
-        isTranscribing = true;
+        beginTranscription(currentTake);
         stopRecording();
         releaseAudioFocus();
         updateRecordButtonUI(false);
     }
 
+    /** Notes what {@code take} is transcribed with; the native side reads the same settings. */
+    private void beginTranscription(long take) {
+        isTranscribing = true;
+        currentTake = take;
+        takeModel = ModelStore.activeModel(this);
+        takeLanguage = ModelStore.spokenLanguage(takeModel, ModelStore.activeLanguage(this));
+    }
+
     /**
-     * Stops a running recording without transcribing it. Returns false if
+     * Stops a running recording without transcribing it; it stays in the history. Returns false if
      * nothing was recording (e.g. the audio is already being transcribed,
      * which can't be aborted).
      */
@@ -417,7 +414,7 @@ public class RustInputMethodService extends InputMethodService {
         isTranscribing = false;
         releaseAudioFocus();
         updateRecordButtonUI(false);
-        if (statusView != null) statusView.setText(R.string.ime_recording_discarded);
+        if (statusView != null) statusView.setText(R.string.ime_recording_kept);
         return true;
     }
 
@@ -429,7 +426,8 @@ public class RustInputMethodService extends InputMethodService {
             audioPauser.request(this);
             pauseAudioActive = true;
         }
-        startRecording();
+        currentTake = recordings.newRecording(System.currentTimeMillis());
+        startRecording(recordings.audioFile(currentTake).getPath());
         updateRecordButtonUI(true);
     }
 
@@ -526,7 +524,7 @@ public class RustInputMethodService extends InputMethodService {
         windowVisible = false;
         if (isRecording) {
             if (isStopOnHideEnabled()) {
-                // Opt-in behavior: discard the recording when the keyboard hides.
+                // Opt-in behavior: stop without transcribing when the keyboard hides.
                 // If canceling fails and the fallback stop hands the audio to
                 // transcription, that session is still running.
                 boolean stillTranscribing = false;
@@ -535,6 +533,7 @@ public class RustInputMethodService extends InputMethodService {
                 } catch (Throwable t) {
                     Log.w(TAG, "cancelRecording failed, falling back to stopRecording", t);
                     try {
+                        beginTranscription(currentTake);
                         stopRecording();
                         stillTranscribing = true;
                     } catch (Throwable ignored) { }
@@ -617,18 +616,22 @@ public class RustInputMethodService extends InputMethodService {
         }
         // Never let the generic hint overwrite the "Next: ..." one.
         applyPendingHint();
-        if (historyOpen) updateHistoryActions();
+        updateRedoButton();
     }
 
     private void setHistoryOpen(boolean open) {
         if (historyPanel == null || (open && isRecording)) return;
         historyOpen = open;
-        mainArea.setVisibility(open ? View.GONE : View.VISIBLE);
+        recordContainer.setVisibility(open ? View.GONE : View.VISIBLE);
         historyPanel.setVisibility(open ? View.VISIBLE : View.GONE);
-        clearArmed = false;
-        historyClear.setText(R.string.history_clear);
-        mainHandler.removeCallbacks(checkHistoryWorker);
-        if (open) refreshHistoryPanel();
+        historyButton.setImageResource(open ? R.drawable.ic_close : R.drawable.ic_history);
+        historyButton.setContentDescription(getString(
+                open ? R.string.history_close_desc : R.string.history_button_desc));
+        if (open) {
+            recoverIfWorkerGone();
+            refreshHistoryPanel();
+        }
+        updateUiState();
     }
 
     /**
@@ -655,73 +658,32 @@ public class RustInputMethodService extends InputMethodService {
         return true;
     }
 
-    /** A saved recording that can be retried (more than a bare 44-byte WAV header). */
-    private boolean hasSavedRecording() {
-        File f = lastRecordingFile();
-        return f.isFile() && f.length() > 44;
-    }
-
     private void refreshHistoryPanel() {
-        recoverIfWorkerGone();
         historyList.removeAllViews();
         long now = System.currentTimeMillis();
-        for (TranscriptHistory.Entry entry : history.load()) {
-            addHistoryRow(entry, now);
+        for (long id : recordings.ids()) {
+            if (historyList.getChildCount() == HISTORY_ROWS) break;
+            addHistoryRow(recordings.load(id), now);
         }
         historyEmpty.setVisibility(historyList.getChildCount() == 0 ? View.VISIBLE : View.GONE);
-        updateHistoryActions();
     }
 
-    private void updateHistoryActions() {
-        boolean busy = isRecording || isTranscribing;
-        boolean hasRecording = hasSavedRecording();
-        boolean canRetry = !busy && hasRecording;
-        historyRetry.setEnabled(canRetry);
-        historyRetry.setAlpha(canRetry ? 1f : 0.4f);
-        boolean canClear = !busy && (hasRecording || historyList.getChildCount() > 0);
-        historyClear.setEnabled(canClear);
-        historyClear.setAlpha(canClear ? 1f : 0.4f);
-        mainHandler.removeCallbacks(checkHistoryWorker);
-        if (historyOpen && isTranscribing) {
-            // JNI attachment can fail before it can send a terminal callback.
-            mainHandler.postDelayed(checkHistoryWorker, 500);
-        }
-    }
-
-    private void addHistoryRow(TranscriptHistory.Entry entry, long now) {
-        Context context = historyList.getContext();
-        float density = context.getResources().getDisplayMetrics().density;
-        int horizontalPadding = Math.round(8 * density);
-        LinearLayout row = new LinearLayout(context);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setLayoutParams(new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-        row.setMinimumHeight(Math.round(48 * density));
-        row.setPaddingRelative(horizontalPadding, 0, horizontalPadding, 0);
-        row.setFocusable(true);
-        row.setContentDescription(entry.text);
-        TypedValue background = new TypedValue();
-        if (context.getTheme().resolveAttribute(android.R.attr.selectableItemBackground,
-                background, true)) {
-            row.setBackgroundResource(background.resourceId);
-        }
-        row.setOnClickListener(v -> insertFromHistory(entry.text));
-
-        TextView transcript = new TextView(context);
-        transcript.setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_BodyMedium);
-        transcript.setTextColor(MaterialColors.getColor(row, com.google.android.material.R.attr.colorOnSurface));
-        transcript.setSingleLine();
-        transcript.setEllipsize(TextUtils.TruncateAt.END);
-        transcript.setText(entry.text);
-        row.addView(transcript, new LinearLayout.LayoutParams(0,
-                LinearLayout.LayoutParams.WRAP_CONTENT, 1));
-
-        TextView time = new TextView(context);
-        time.setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_BodySmall);
-        time.setTextColor(MaterialColors.getColor(row, com.google.android.material.R.attr.colorOnSurfaceVariant));
-        time.setPaddingRelative(horizontalPadding, 0, 0, 0);
-        time.setText(DateUtils.getRelativeTimeSpanString(entry.timeMillis, now, DateUtils.MINUTE_IN_MILLIS));
-        row.addView(time);
+    /** Tapping a row types its text; the arrow transcribes it with the selected chips. */
+    private void addHistoryRow(RecordingStore.Entry entry, long now) {
+        View row = LayoutInflater.from(historyList.getContext())
+                .inflate(R.layout.item_history, historyList, false);
+        TextView text = row.findViewById(R.id.history_text);
+        text.setText(RecordingLabels.text(this, entry));
+        ((TextView) row.findViewById(R.id.history_meta))
+                .setText(RecordingLabels.details(this, entry, now));
+        View redo = row.findViewById(R.id.history_redo);
+        redo.setVisibility(entry.audio != null ? View.VISIBLE : View.GONE);
+        redo.setAlpha(isTranscribing ? 0.4f : 1f);
+        redo.setOnClickListener(v -> transcribeAgain(entry.id));
+        row.setOnClickListener(v -> {
+            if (entry.hasText()) insertFromHistory(entry.text);
+            else transcribeAgain(entry.id);
+        });
         historyList.addView(row);
     }
 
@@ -735,50 +697,56 @@ public class RustInputMethodService extends InputMethodService {
         setHistoryOpen(false);
     }
 
-    private File lastRecordingFile() {
-        return new File(getFilesDir(), TranscriptHistory.LAST_RECORDING_FILE);
-    }
-
-    private void retryFromHistory() {
+    /** Transcribes a saved take with the model and language selected now. */
+    private void transcribeAgain(long take) {
         recoverIfWorkerGone();
-        if (isRecording || isTranscribing || !hasSavedRecording()) {
-            updateHistoryActions();
-            return;
-        }
+        if (isRecording || isTranscribing) return;
         setHistoryOpen(false);
-        isTranscribing = true;
+        beginTranscription(take);
         lastStatus = "Transcribing...";
         updateRecordButtonUI(false);
         updateUiState();
         try {
-            retryLastRecording();
+            transcribeRecording(recordings.audioFile(take).getPath());
         } catch (Throwable t) {
-            Log.e(TAG, "retryLastRecording failed", t);
+            Log.e(TAG, "transcribeRecording failed", t);
             isTranscribing = false;
             lastStatus = "Ready";
             updateUiState();
         }
     }
 
-    private void clearHistory() {
+    /** The language to offer after a take came out in the wrong one. */
+    private String otherLanguage() {
+        return ModelStore.LANG_EN.equals(takeLanguage) ? ModelStore.LANG_BG : ModelStore.LANG_EN;
+    }
+
+    private void redoInOtherLanguage() {
         if (isRecording || isTranscribing) return;
-        if (!clearArmed) {
-            clearArmed = true;
-            historyClear.setText(R.string.history_clear_confirm);
-            return;
+        quickSwitchBar.selectLanguage(otherLanguage());
+        transcribeAgain(currentTake);
+    }
+
+    /** One tap to transcribe the take that just finished in the other language. */
+    private void updateRedoButton() {
+        if (redoButton == null) return;
+        boolean offer = !isRecording && !isTranscribing && !historyOpen && currentTake != 0
+                && !takeLanguage.isEmpty() && recordings.audioFile(currentTake).exists();
+        redoButton.setVisibility(offer ? View.VISIBLE : View.GONE);
+        if (offer) {
+            redoButton.setText(getString(R.string.redo_in, getString(
+                    ModelStore.LANG_EN.equals(otherLanguage())
+                            ? R.string.quick_lang_en : R.string.quick_lang_bg)));
         }
-        history.clear();
-        File recording = lastRecordingFile();
-        if (recording.exists() && !recording.delete()) {
-            Log.w(TAG, "Could not delete last recording");
+    }
+
+    private void saveTranscript(String text) {
+        try {
+            recordings.saveTranscript(currentTake, text, takeLanguage, takeModel);
+        } catch (IOException e) {
+            Log.w(TAG, "Could not save the transcript", e);
         }
-        File partial = new File(getFilesDir(), TranscriptHistory.LAST_RECORDING_FILE + ".tmp");
-        if (partial.exists() && !partial.delete()) {
-            Log.w(TAG, "Could not delete partial recording");
-        }
-        clearArmed = false;
-        historyClear.setText(R.string.history_clear);
-        refreshHistoryPanel();
+        if (historyOpen) refreshHistoryPanel();
     }
 
     /** Shows "Next: <Model> · <Lang>" in the hint while a switch is queued during a session. */
@@ -832,9 +800,9 @@ public class RustInputMethodService extends InputMethodService {
     // Native methods
     private native void initNative(RustInputMethodService service);
     private native void cleanupNative(RustInputMethodService self);
-    private native void startRecording();
+    private native void startRecording(String path);
     private native void stopRecording();
-    private native void retryLastRecording();
+    private native void transcribeRecording(String path);
     private native boolean isTranscriptionRunning();
     private native void cancelRecording();
 
@@ -847,6 +815,7 @@ public class RustInputMethodService extends InputMethodService {
             if (ModelStore.isTerminalSessionStatus(status, isRecording, isTranscribing)) {
                 if (isRecording) updateRecordButtonUI(false);
                 isTranscribing = false;
+                if (historyOpen) refreshHistoryPanel();
                 if (quickSwitchBar != null) quickSwitchBar.flushPending();
                 if (pendingSwitchBack && status.startsWith("Error")) {
                     pendingSwitchBack = false;
@@ -854,7 +823,6 @@ public class RustInputMethodService extends InputMethodService {
                 }
             }
             updateUiState();
-            if (historyOpen) updateHistoryActions();
             // A warm-up error mid-recording must not resume the paused media.
             if (status.startsWith("Error") && !isRecording) {
                 releaseAudioFocus();
@@ -878,7 +846,7 @@ public class RustInputMethodService extends InputMethodService {
             } else if (noModel) {
                 statusView.setText(R.string.no_model_title);
             } else if (lastStatus.equals("Canceled")) {
-                statusView.setText(R.string.ime_recording_discarded);
+                statusView.setText(R.string.ime_recording_kept);
             } else {
                 statusView.setText(R.string.ime_tap_to_record);
             }
@@ -898,6 +866,7 @@ public class RustInputMethodService extends InputMethodService {
         if (hintView != null && !applyPendingHint() && !isRecording) {
             hintView.setText(noModel ? R.string.ime_no_model_hint : R.string.ime_tap_to_record);
         }
+        updateRedoButton();
     }
 
     // Called from Rust
@@ -905,6 +874,7 @@ public class RustInputMethodService extends InputMethodService {
         mainHandler.post(() -> {
             isTranscribing = false;
             lastStatus = "Ready";
+            saveTranscript(text);
             if (text == null || text.trim().isEmpty()) {
                 // Nothing recognized — don't insert a stray space.
                 updateRecordButtonUI(false);
@@ -918,16 +888,10 @@ public class RustInputMethodService extends InputMethodService {
                 }
                 return;
             }
-            try {
-                history.add(text.trim(), System.currentTimeMillis());
-            } catch (IOException e) {
-                Log.w(TAG, "Could not save transcript history", e);
-            }
-            if (historyOpen) refreshHistoryPanel();
             String committed = text + " ";
             InputConnection ic = getCurrentInputConnection();
             if (inputActive && ic != null) {
-                commitTranscribedText(ic, committed);
+                commitTake(ic, committed);
             } else {
                 // No editor is focused right now (common on long transcribes where
                 // a web field in Firefox/Gemini dropped focus while we processed
@@ -947,9 +911,24 @@ public class RustInputMethodService extends InputMethodService {
         });
     }
 
+    /**
+     * Types the current take's text. If the same take was typed just before
+     * the cursor already (wrong language), the new text takes its place.
+     */
+    private void commitTake(InputConnection ic, String text) {
+        if (committedText != null && committedTake == currentTake) {
+            CharSequence before = ic.getTextBeforeCursor(committedText.length(), 0);
+            if (before != null && committedText.contentEquals(before)) {
+                ic.deleteSurroundingText(committedText.length(), 0);
+            }
+        }
+        committedText = commitTranscribedText(ic, text);
+        committedTake = currentTake;
+    }
+
     // Commits transcribed text into the active input connection, optionally
     // selecting it afterwards (select_transcription setting).
-    private void commitTranscribedText(InputConnection ic, String committed) {
+    private String commitTranscribedText(InputConnection ic, String committed) {
         // Keep the dictation apart from a word right before the cursor
         // ("hello wor" + "Weather" must not become "hello worWeather").
         CharSequence before = ic.getTextBeforeCursor(1, 0);
@@ -970,6 +949,7 @@ public class RustInputMethodService extends InputMethodService {
                 }
             }
         }
+        return committed;
     }
 
     // Commits text that finished transcribing while no field was focused. Called
@@ -979,7 +959,7 @@ public class RustInputMethodService extends InputMethodService {
         if (pendingCommitText == null) return;
         InputConnection ic = getCurrentInputConnection();
         if (ic != null) {
-            commitTranscribedText(ic, pendingCommitText);
+            commitTake(ic, pendingCommitText);
             pendingCommitText = null;
         }
     }

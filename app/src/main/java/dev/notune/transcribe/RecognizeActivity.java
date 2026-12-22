@@ -23,6 +23,7 @@ import android.content.pm.PackageManager;
 
 import androidx.appcompat.app.AppCompatActivity;
 
+import java.io.IOException;
 import java.util.ArrayList;
 
 public class RecognizeActivity extends AppCompatActivity {
@@ -52,24 +53,32 @@ public class RecognizeActivity extends AppCompatActivity {
     // when the session ends.
     private final PendingSwitchState pendingSwitch = new PendingSwitchState();
     private QuickSwitchBarHelper quickSwitchBar;
+    private RecordingStore recordings;
+    private long currentTake;
+    private String takeModel = "";
+    private String takeLanguage = "";
+    // Nothing was recognized, or it failed: the panel stays open so that picking another
+    // language or model transcribes the same take again.
+    private boolean offeringRetry = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.recognize_activity);
+        recordings = new RecordingStore(getFilesDir());
 
         // Before the early returns below, so the bar also works when the
         // microphone permission or a model is missing.
         quickSwitchBar = new QuickSwitchBarHelper(findViewById(android.R.id.content), pendingSwitch,
                 new QuickSwitchBarHelper.Host() {
                     @Override
-                    public boolean shouldDeferSwitch() {
-                        return isRecording || isTranscribing;
+                    public boolean isRecording() {
+                        return isRecording;
                     }
 
                     @Override
-                    public boolean discardRecordingForSwitch() {
-                        return discardAndRestart();
+                    public boolean isTranscribing() {
+                        return isTranscribing;
                     }
 
                     @Override
@@ -88,7 +97,7 @@ public class RecognizeActivity extends AppCompatActivity {
 
                     @Override
                     public void onSwitchTapped() {
-                        // discardAndRestart() already listens again.
+                        if (offeringRetry) transcribeAgain();
                     }
 
                     @Override
@@ -110,7 +119,7 @@ public class RecognizeActivity extends AppCompatActivity {
         status = findViewById(R.id.txt_status);
 
         findViewById(R.id.btn_close).setOnClickListener(v -> {
-            // discard current recording
+            // Stop without transcribing; the recording stays in the history.
             if (isRecording) {
                 isRecording = false;
                 cancelRecording();   // new native method
@@ -126,7 +135,10 @@ public class RecognizeActivity extends AppCompatActivity {
         });
 
         // Tap anywhere (or on mic) to stop
-        findViewById(R.id.root).setOnClickListener(v -> finishRecording());
+        findViewById(R.id.root).setOnClickListener(v -> {
+            if (offeringRetry) cancelAndFinish();
+            else finishRecording();
+        });
 
         // Permission check
         if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
@@ -155,40 +167,34 @@ public class RecognizeActivity extends AppCompatActivity {
             audioPauser.request(this);
             pauseAudioActive = true;
         }
-        startRecording(isAutoStopEnabled());
+        currentTake = recordings.newRecording(System.currentTimeMillis());
+        startRecording(isAutoStopEnabled(), recordings.audioFile(currentTake).getPath());
     }
 
-    /**
-     * A chip was tapped while listening: drop the audio and listen again, so
-     * the next take uses the newly picked model/language. The restart is
-     * posted so it runs after the chip bar applied the switch. Media stays
-     * paused across the restart.
-     */
-    private boolean discardAndRestart() {
-        if (!isRecording) return false;
-        isRecording = false;
-        isTranscribing = false;
-        try {
-            cancelRecording();
-        } catch (Throwable t) {
-            Log.w(TAG, "cancelRecording failed", t);
-            return false;
-        }
-        status.post(() -> {
-            if (isFinishing() || isRecording || isTranscribing) return;
-            isRecording = true;
-            status.setText(R.string.voice_listening);
-            startRecording(isAutoStopEnabled());
-        });
-        return true;
+    private void transcribeAgain() {
+        beginTranscription();
+        transcribeRecording(recordings.audioFile(currentTake).getPath());
+    }
+
+    /** Notes what the take is transcribed with; the native side reads the same settings. */
+    private void beginTranscription() {
+        offeringRetry = false;
+        isTranscribing = true;
+        takeModel = ModelStore.activeModel(this);
+        takeLanguage = ModelStore.spokenLanguage(takeModel, ModelStore.activeLanguage(this));
+        status.setText(R.string.voice_processing);
+    }
+
+    private void cancelAndFinish() {
+        setResult(Activity.RESULT_CANCELED);
+        finish();
     }
 
     /** Stop capture and transcribe — used by both tap-to-stop and auto-stop. */
     private void finishRecording() {
         if (!isRecording) return;
         isRecording = false;
-        isTranscribing = true;
-        status.setText(R.string.voice_processing);
+        beginTranscription();
         stopRecording();
         if (pauseAudioActive) {
             audioPauser.abandon(this);
@@ -204,10 +210,11 @@ public class RecognizeActivity extends AppCompatActivity {
     @Override
     protected void onStop() {
         super.onStop();
+        if (offeringRetry && !isFinishing()) cancelAndFinish();
         // The popup is no longer visible (user switched apps or went home).
         // It runs in its own task (singleTask), so it would otherwise keep
-        // recording invisibly in the background and never reappear. Discard
-        // and close so the next mic tap starts fresh. (Background recording
+        // recording invisibly in the background and never reappear. Stop
+        // (the audio stays in the history) and close so the next mic tap starts fresh. (Background recording
         // is a keyboard-only feature; a popup must not record unseen.)
         if (isRecording && !isFinishing()) {
             isRecording = false;
@@ -256,6 +263,7 @@ public class RecognizeActivity extends AppCompatActivity {
     public void onStatusUpdate(String s) {
         runOnUiThread(() -> {
             if (ModelStore.isTerminalSessionStatus(s, isRecording, isTranscribing)) {
+                offeringRetry = isTranscribing && recordings.audioFile(currentTake).exists();
                 isRecording = false;
                 isTranscribing = false;
                 quickSwitchBar.flushPending();
@@ -279,14 +287,21 @@ public class RecognizeActivity extends AppCompatActivity {
     public void onTextTranscribed(String text) {
         runOnUiThread(() -> {
             isTranscribing = false;
+            try {
+                recordings.saveTranscript(currentTake, text, takeLanguage, takeModel);
+            } catch (IOException e) {
+                Log.w(TAG, "Could not save the transcript", e);
+            }
             if (text == null || text.trim().isEmpty()) {
-                // Nothing was recognized (e.g. auto-stop after silence only).
-                // Say so: otherwise the panel just vanishes as if it broke.
-                Toast.makeText(getApplicationContext(), R.string.voice_no_speech,
-                        Toast.LENGTH_SHORT).show();
                 quickSwitchBar.flushPending();
-                setResult(Activity.RESULT_CANCELED);
-                finish();
+                if (isFinishing() || !recordings.audioFile(currentTake).exists()) {
+                    Toast.makeText(getApplicationContext(), R.string.voice_no_speech,
+                            Toast.LENGTH_SHORT).show();
+                    cancelAndFinish();
+                    return;
+                }
+                offeringRetry = true;
+                status.setText(R.string.voice_no_speech_retry);
                 return;
             }
 
@@ -386,7 +401,8 @@ public class RecognizeActivity extends AppCompatActivity {
     // Native methods
     private native void initNative(RecognizeActivity activity);
     private native void cleanupNative(RecognizeActivity self);
-    private native void startRecording(boolean autoStop);
+    private native void startRecording(boolean autoStop, String path);
+    private native void transcribeRecording(String path);
     private native void stopRecording();
     private native void cancelRecording();
 }

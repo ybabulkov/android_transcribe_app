@@ -24,6 +24,8 @@ public final class ModelStore {
     private static final String ACTIVE_MODEL_FILE = "active_model";
     private static final String ACTIVE_LANGUAGE_FILE = "model_language";
     private static final String LAST_EXPLICIT_LANGUAGE_FILE = "last_explicit_language";
+    /** The Bulgarian-only model to go back to when Bulgarian is picked again. */
+    private static final String BULGARIAN_MODEL_FILE = "bulgarian_model";
 
     /** Languages the quick switcher offers (BCP-47 tags the engine understands). */
     public static final String LANG_BG = "bg-BG";
@@ -250,6 +252,42 @@ public final class ModelStore {
             setActiveLanguageInDir(filesDir, lang);
         }
         return lang;
+    }
+
+    /**
+     * The language a transcript comes out in: bgmasr models only know
+     * Bulgarian, whatever the language setting says.
+     */
+    public static String spokenLanguage(String model, String language) {
+        return isOnnxModel(model) ? LANG_BG : language;
+    }
+
+    /** Remembers a Bulgarian-only {@code model} the user picked; another model forgets it. */
+    public static void rememberBulgarianModel(Context ctx, String model) {
+        writeFile(new File(ctx.getFilesDir(), BULGARIAN_MODEL_FILE), isOnnxModel(model) ? model : "");
+    }
+
+    /**
+     * The model to use when the user picks {@code language}: a Bulgarian-only
+     * model can't do any other, so English moves to one that can, and
+     * Bulgarian returns to the Bulgarian-only one.
+     */
+    public static String modelForLanguage(Context ctx, String language) {
+        return modelForLanguage(language, activeModel(ctx),
+                readFile(new File(ctx.getFilesDir(), BULGARIAN_MODEL_FILE)),
+                hasBuiltinModel(ctx), importedModels(ctx));
+    }
+
+    static String modelForLanguage(String language, String active, String bulgarianModel,
+                                   boolean hasBuiltin, List<String> imported) {
+        if (LANG_BG.equals(language)) {
+            return imported.contains(bulgarianModel) ? bulgarianModel : active;
+        }
+        if (!isOnnxModel(active) || hasBuiltin) return isOnnxModel(active) ? "" : active;
+        for (String name : imported) {
+            if (!isOnnxModel(name)) return name;
+        }
+        return active;
     }
 
     // --- Display names --------------------------------------------------------

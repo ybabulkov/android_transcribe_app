@@ -80,6 +80,9 @@ public class MainActivity extends AppCompatActivity {
              startActivity(intent);
         });
 
+        findViewById(R.id.btn_recordings).setOnClickListener(v ->
+                startActivity(new Intent(this, RecordingsActivity.class)));
+
         startSubsButton.setOnClickListener(v -> {
             Intent intent = new Intent(this, LiveSubtitleActivity.class);
             startActivity(intent);

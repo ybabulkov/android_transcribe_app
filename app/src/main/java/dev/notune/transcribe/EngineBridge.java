@@ -3,6 +3,8 @@ package dev.notune.transcribe;
 import android.content.Context;
 import android.util.Log;
 
+import java.io.File;
+
 /**
  * JNI entry point for reloading the speech engine after the model or language
  * changed, from places other than {@link ModelsActivity} (the voice keyboard
@@ -34,5 +36,15 @@ public final class EngineBridge {
         reloadEngineNative(context);
     }
 
+    /**
+     * Transcribes a saved recording with the stored selection, in the
+     * background. {@code target} gets {@code onStatusUpdate(String)} and
+     * {@code onTextTranscribed(String)} calls.
+     */
+    public static void transcribeRecording(Context target, File audio) {
+        transcribeRecordingNative(target, audio.getPath());
+    }
+
     private static native void reloadEngineNative(Context context);
+    private static native void transcribeRecordingNative(Context target, String path);
 }

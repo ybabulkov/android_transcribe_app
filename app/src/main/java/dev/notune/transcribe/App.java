@@ -5,6 +5,8 @@ import android.util.Log;
 
 import com.google.android.material.color.DynamicColors;
 
+import java.io.IOException;
+
 /**
  * Applies the saved dark-mode choice before any activity is created, and enables
  * Material You dynamic color on Android 12+. Runs in every process (including the
@@ -16,6 +18,11 @@ public class App extends Application {
         super.onCreate();
         ThemePrefs.apply(this);
         DynamicColors.applyToActivitiesIfAvailable(this);
+        try {
+            new RecordingStore(getFilesDir()).importOldFiles();
+        } catch (IOException e) {
+            Log.w("App", "Could not import the old transcript history", e);
+        }
     }
 
     /**
