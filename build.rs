@@ -15,4 +15,11 @@ fn main() {
         println!("cargo:rustc-link-search=native={}", out.display());
         println!("cargo:rustc-link-lib=dylib=c++_shared");
     }
+
+    // src/ggml_hooks.rs intercepts these ggml functions. They are statically
+    // linked, so the linker can redirect the calls without patching the crate.
+    println!("cargo:rustc-link-arg=-Wl,--wrap=ggml_graph_compute");
+    if env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("aarch64") {
+        println!("cargo:rustc-link-arg=-Wl,--wrap=llamafile_sgemm");
+    }
 }

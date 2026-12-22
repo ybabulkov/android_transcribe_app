@@ -1,7 +1,6 @@
 //! ONNX Runtime backend for the Bulgarian bgmasr CTC model.
 
 use std::path::Path;
-use std::time::Instant;
 
 use once_cell::sync::OnceCell;
 use ort::environment::Environment;
@@ -29,7 +28,6 @@ impl CtcEngine {
     }
 
     fn load_session(path: &Path, threads: usize) -> Result<Self, String> {
-        let started = Instant::now();
         let environment = ENVIRONMENT.get_or_try_init(|| {
             ort::init_from("libonnxruntime.so")
                 .map_err(|e| format!("ONNX Runtime unavailable: {e}"))?
@@ -93,11 +91,6 @@ impl CtcEngine {
             return Err("bgmasr logits must be float32 [1, T, vocabulary size]".into());
         }
 
-        log::info!(
-            "loaded bgmasr model in {:.2}s using {} threads",
-            started.elapsed().as_secs_f64(),
-            threads
-        );
         Ok(Self { session, vocab })
     }
 

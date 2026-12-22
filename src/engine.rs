@@ -5,17 +5,18 @@
 //! mutex guarantees. Model selection is read from marker files in filesDir
 //! (written by `ModelsActivity`): an imported model if one is selected, the
 //! bundled model otherwise — with the bundled model as fallback if the
-//! imported one fails to load.
+//! imported one fails to load. The model used before the current one stays
+//! loaded too if the phone has the memory, so switching back is instant.
 
 use once_cell::sync::Lazy;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
 use jni::objects::{GlobalRef, JObject};
 use jni::JNIEnv;
 
-use crate::{assets, ctc_engine::CtcEngine};
+use crate::{assets, ctc_engine::CtcEngine, ggml_hooks::AbortFlag};
 
 /// File in filesDir naming the imported model (a file under `models/`) to use
 /// instead of the bundled model. Absent or empty = bundled model.
@@ -82,6 +83,63 @@ pub struct Engine {
     /// True for models without an automatic language mode (Canary): an
     /// empty/auto hint is replaced with the last explicit language.
     needs_language: bool,
+    path: PathBuf,
+    threads: i32,
+    last_used: Option<Instant>,
+}
+
+/// Where the time of one transcription went, from the moment the recording
+/// stopped. `Display` gives the log line; the fields can be stored with the
+/// recording.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TranscriptionStats {
+    /// File name of the model.
+    pub model: String,
+    pub language: Option<String>,
+    pub threads: i32,
+    pub audio_ms: u64,
+    /// Loading (or waiting for the load of) the model.
+    pub load_ms: u64,
+    /// Waiting for other work on the engine, including a phrase of this
+    /// recording that was still being transcribed.
+    pub wait_ms: u64,
+    /// Running the model after the stop.
+    pub run_ms: u64,
+    /// All of the above plus bookkeeping: what the user waited.
+    pub total_ms: u64,
+    /// Audio whose text was already final when the recording stopped.
+    pub ahead_ms: u64,
+    /// Memory pages the process had to fetch back from storage or swap since
+    /// the stop. Thousands mean that the model had been evicted from memory.
+    pub page_ins: u64,
+}
+
+impl std::fmt::Display for TranscriptionStats {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let s = |ms: u64| ms as f64 / 1000.0;
+        write!(
+            f,
+            "transcribed {:.1}s audio in {:.2}s: load {:.2}s, wait {:.2}s, run {:.2}s; \
+             {:.1}s done while recording; {} page-ins; {} ({}), {} threads",
+            s(self.audio_ms),
+            s(self.total_ms),
+            s(self.load_ms),
+            s(self.wait_ms),
+            s(self.run_ms),
+            s(self.ahead_ms),
+            self.page_ins,
+            self.model,
+            self.language.as_deref().unwrap_or("auto"),
+            self.threads
+        )
+    }
+}
+
+/// Major page faults of this process so far.
+pub(crate) fn page_ins() -> u64 {
+    let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
+    unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut usage) };
+    usage.ru_majflt as u64
 }
 
 fn is_onnx_model(path: &Path) -> bool {
@@ -129,16 +187,26 @@ impl Engine {
         }
         let needs_language = model_needs_language(model_path);
         let language = effective_language(needs_language, language, files_dir);
+        let started = Instant::now();
         let backend = if is_onnx_model(model_path) {
             Backend::Ctc(CtcEngine::load(model_path, threads as usize)?)
         } else {
+            read_ahead(model_path);
             Self::load_gguf(model_path, translate, threads)?
         };
+        log::info!(
+            "loaded {} in {:.2}s",
+            model_path.display(),
+            started.elapsed().as_secs_f64()
+        );
         Ok(Self {
             backend,
             language,
             translate,
             needs_language,
+            path: model_path.to_path_buf(),
+            threads,
+            last_used: None,
         })
     }
 
@@ -227,9 +295,68 @@ impl Engine {
         }
     }
 
+    pub(crate) fn describe(&self, stats: &mut TranscriptionStats) {
+        stats.model = self
+            .path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        stats.language = self.language.clone();
+        stats.threads = self.threads;
+    }
+
+    pub(crate) fn language(&self) -> Option<&str> {
+        self.language.as_deref()
+    }
+
+    /// True if phrases may be transcribed while the recording still runs.
+    /// Left out: Whisper (every run costs a full 30 s window), translation
+    /// (wording too variable to join) and autodetected languages (each phrase
+    /// could come out in a different one).
+    pub(crate) fn supports_live(&self) -> bool {
+        match &self.backend {
+            Backend::Ctc(_) => true,
+            Backend::Transcribe { task, run_ext, .. } => {
+                *task == transcribe_cpp::Task::Transcribe
+                    && run_ext.is_none()
+                    && self.language.is_some()
+            }
+        }
+    }
+
+    /// Runs half a second of near-silence through a model that was not used
+    /// for a while (or never since it was loaded). This brings weights that
+    /// were evicted from memory back while the user is still speaking.
+    pub(crate) fn warm_up(&mut self) {
+        if self.last_used.is_some_and(|t| t.elapsed() < WARM_FOR) {
+            return;
+        }
+        let (started, faults) = (Instant::now(), page_ins());
+        if matches!(self.backend, Backend::Transcribe { .. }) {
+            read_ahead(&self.path);
+        }
+        let noise: Vec<f32> = (0..8_000u32)
+            .map(|i| (i.wrapping_mul(2_654_435_761) >> 16) as f32 / 65_536.0 * 1e-3)
+            .collect();
+        if let Err(e) = self.transcribe(noise) {
+            log::warn!("warm-up failed: {e}");
+        }
+        log::info!(
+            "model warmed up in {:.2}s ({} page-ins)",
+            started.elapsed().as_secs_f64(),
+            page_ins() - faults
+        );
+    }
+
     /// Transcribes 16 kHz mono f32 samples to text. Input longer than
     /// [`MAX_RUN_SAMPLES`] is transcribed in quiet-point chunks.
     pub fn transcribe(&mut self, samples: Vec<f32>) -> Result<String, String> {
+        let result = self.transcribe_pieces(samples);
+        self.last_used = Some(Instant::now());
+        result
+    }
+
+    fn transcribe_pieces(&mut self, samples: Vec<f32>) -> Result<String, String> {
         if samples.len() <= MAX_RUN_SAMPLES {
             return self.run(&samples);
         }
@@ -296,6 +423,67 @@ impl Engine {
                 Err(e) => return Err(e.to_string()),
             }
         }
+    }
+}
+
+/// How long after its last use a model is assumed to still be in memory.
+const WARM_FOR: Duration = Duration::from_secs(20);
+
+/// Asks the kernel to read the model file into memory in the background.
+/// The weights are used straight from the mapped file; without this they
+/// would arrive in small pieces as the first run touches them.
+fn read_ahead(path: &Path) {
+    use std::os::fd::AsRawFd;
+    let path = path.to_path_buf();
+    std::thread::spawn(move || {
+        if let Ok(file) = std::fs::File::open(&path) {
+            unsafe { libc::posix_fadvise(file.as_raw_fd(), 0, 0, libc::POSIX_FADV_WILLNEED) };
+        }
+    });
+}
+
+/// The model used before the current one, and the settings it was loaded with.
+static PARKED: Lazy<Mutex<Option<(EngineConfig, Arc<Mutex<Engine>>)>>> =
+    Lazy::new(|| Mutex::new(None));
+
+/// (total, available) memory in MB.
+fn memory_mb() -> Option<(u64, u64)> {
+    let info = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let field = |name: &str| -> Option<u64> {
+        let line = info.lines().find(|l| l.starts_with(name))?;
+        Some(line.split_whitespace().nth(1)?.parse::<u64>().ok()? / 1024)
+    };
+    Some((field("MemTotal:")?, field("MemAvailable:")?))
+}
+
+/// Keeps `engine` loaded for a switch back, if the phone has 8 GB of memory
+/// or more (reported as a little less) and enough of it is free.
+fn park(config: EngineConfig, engine: Arc<Mutex<Engine>>) {
+    let room = memory_mb().is_some_and(|(total, free)| total >= 7_000 && free >= 2_000);
+    *PARKED.lock().unwrap() = room.then_some((config, engine));
+    log::info!("previous model {}", if room { "kept loaded" } else { "unloaded" });
+}
+
+/// The parked engine, if it was loaded with the settings in `config` (apart
+/// from the language, which is updated).
+fn unpark(config: &EngineConfig, files_dir: &Path) -> Option<Arc<Mutex<Engine>>> {
+    let mut parked = PARKED.lock().unwrap();
+    if parked.as_ref()?.0.needs_full_reload(config) {
+        return None;
+    }
+    let (_, engine) = parked.take()?;
+    drop(parked);
+    let mut guard = engine.lock().unwrap_or_else(|p| p.into_inner());
+    guard.language = effective_language(guard.needs_language, config.language.clone(), files_dir);
+    drop(guard);
+    Some(engine)
+}
+
+/// Unloads the parked model if memory has become short.
+pub(crate) fn release_parked_if_low() {
+    if memory_mb().is_some_and(|(_, free)| free < 1_000) && PARKED.lock().unwrap().take().is_some()
+    {
+        log::info!("memory is short; second model unloaded");
     }
 }
 
@@ -388,9 +576,19 @@ pub fn reset_if_stale() {
                     return;
                 }
             }
-            log::info!("model settings changed; reloading the engine");
-            *GLOBAL_ENGINE.lock().unwrap() = None;
-            *state = LoadState::Idle;
+            log::info!("model settings changed; switching the engine");
+            let restored = unpark(&current, &dir);
+            let ready = restored.is_some();
+            let previous = std::mem::replace(&mut *GLOBAL_ENGINE.lock().unwrap(), restored);
+            if let Some(previous) = previous {
+                park(loaded, previous);
+            }
+            *state = if ready {
+                *LOADED_CONFIG.lock().unwrap() = Some((dir, current));
+                LoadState::Done
+            } else {
+                LoadState::Idle
+            };
         }
     }
 }
@@ -398,6 +596,11 @@ pub fn reset_if_stale() {
 /// True if the engine is loaded and matches the current settings.
 pub fn is_current() -> bool {
     is_engine_loaded() && !config_is_stale()
+}
+
+/// The loaded engine, if it matches the current settings.
+pub(crate) fn current() -> Option<Arc<Mutex<Engine>>> {
+    get_engine().filter(|_| !config_is_stale())
 }
 
 /// Loading coordination state + condvar for waiters.
@@ -480,27 +683,71 @@ pub fn transcribe_shared(engine: &Arc<Mutex<Engine>>, samples: Vec<f32>) -> Resu
     transcribe_guarded(engine, samples)
 }
 
-/// [`transcribe_shared`] for a recording or file: long quiet stretches
-/// before and after the speech are left out (see
-/// [`crate::endpoint::speech_range`]).
-pub fn transcribe_speech(engine: &Arc<Mutex<Engine>>, samples: Vec<f32>) -> Result<String, String> {
+/// The part of a recording worth transcribing (long quiet stretches before and
+/// after the speech left out, see [`crate::endpoint::speech_range`]), or
+/// `None` if there is only digital silence.
+fn trim_to_speech(samples: Vec<f32>) -> Option<Vec<f32>> {
     let speech = crate::endpoint::speech_range(&samples);
     if speech.is_empty() {
         log::info!("only digital silence recorded; nothing to transcribe");
-        return Ok(String::new());
+        return None;
     }
-    let samples = if speech.len() < samples.len() {
-        log::info!(
-            "transcribing {:.1}-{:.1}s of {:.1}s (quiet start/end left out)",
-            speech.start as f64 / 16_000.0,
-            speech.end as f64 / 16_000.0,
-            samples.len() as f64 / 16_000.0
-        );
-        samples[speech].to_vec()
-    } else {
-        samples
+    if speech.len() == samples.len() {
+        return Some(samples);
+    }
+    log::info!(
+        "transcribing {:.1}-{:.1}s of {:.1}s (quiet start/end left out)",
+        speech.start as f64 / 16_000.0,
+        speech.end as f64 / 16_000.0,
+        samples.len() as f64 / 16_000.0
+    );
+    Some(samples[speech].to_vec())
+}
+
+/// [`transcribe_shared`] for a recording or file, trimmed to the speech in it.
+pub fn transcribe_speech(engine: &Arc<Mutex<Engine>>, samples: Vec<f32>) -> Result<String, String> {
+    match trim_to_speech(samples) {
+        Some(samples) => transcribe_shared(engine, samples),
+        None => Ok(String::new()),
+    }
+}
+
+/// [`transcribe_speech`] that `abort` can stop halfway (then an error, unless
+/// the text was already complete), and that reports the time spent waiting
+/// for the engine and running it.
+pub(crate) fn transcribe_abortable(
+    engine: &Arc<Mutex<Engine>>,
+    samples: Vec<f32>,
+    abort: &AbortFlag,
+) -> (Result<String, String>, Duration, Duration) {
+    let Some(samples) = trim_to_speech(samples) else {
+        return (Ok(String::new()), Duration::ZERO, Duration::ZERO);
     };
-    transcribe_shared(engine, samples)
+    let _turn = InteractiveTurn::begin();
+    let _installed = abort.install();
+    let queued = Instant::now();
+    let mut waited = Duration::ZERO;
+    let result = guarded(engine, |engine| {
+        waited = queued.elapsed();
+        engine.transcribe(samples)
+    });
+    (result, waited, queued.elapsed() - waited)
+}
+
+/// Runs `job` on the engine if nothing else uses or awaits it.
+pub(crate) fn try_with_idle<R>(
+    engine: &Arc<Mutex<Engine>>,
+    job: impl FnOnce(&mut Engine) -> R,
+) -> Option<R> {
+    if *INTERACTIVE.0.lock().unwrap() > 0 {
+        return None;
+    }
+    let mut guard = match engine.try_lock() {
+        Ok(guard) => guard,
+        Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => return None,
+    };
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job(&mut guard))).ok()
 }
 
 /// Transcribes live subtitles: waits while voice input needs the engine.
@@ -526,23 +773,30 @@ pub fn transcribe_background(
 /// of propagating the poison forever.
 fn transcribe_guarded(engine: &Arc<Mutex<Engine>>, samples: Vec<f32>) -> Result<String, String> {
     let audio_secs = samples.len() as f64 / 16_000.0;
-    let started = std::time::Instant::now();
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let mut guard = engine
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        guard.transcribe(samples)
-    }))
-    .unwrap_or_else(|_| {
-        log::error!("transcription panicked; reporting as error");
-        Err("transcription failed unexpectedly, please try again".to_string())
-    });
+    let started = Instant::now();
+    let result = guarded(engine, |engine| engine.transcribe(samples));
     log::info!(
         "transcribed {:.1}s audio in {:.2}s",
         audio_secs,
         started.elapsed().as_secs_f64()
     );
     result
+}
+
+fn guarded(
+    engine: &Arc<Mutex<Engine>>,
+    job: impl FnOnce(&mut Engine) -> Result<String, String>,
+) -> Result<String, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut guard = engine
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        job(&mut guard)
+    }))
+    .unwrap_or_else(|_| {
+        log::error!("transcription panicked; reporting as error");
+        Err("transcription failed unexpectedly, please try again".to_string())
+    })
 }
 
 pub fn is_engine_loaded() -> bool {
@@ -560,6 +814,7 @@ pub fn reset() {
         state = cvar.wait(state).unwrap();
     }
     *GLOBAL_ENGINE.lock().unwrap() = None;
+    *PARKED.lock().unwrap() = None;
     *state = LoadState::Idle;
 }
 
@@ -669,6 +924,10 @@ pub fn ensure_loaded_from_thread(
             }
             load_guard.armed = false;
             cvar.notify_all();
+            drop(state);
+            if let (Ok(()), Some(engine)) = (&result, get_engine()) {
+                std::thread::spawn(move || try_with_idle(&engine, |e| e.warm_up()));
+            }
             result
         }
     }
@@ -806,6 +1065,22 @@ fn do_load(env: &mut JNIEnv, context: &JObject) -> Result<(), String> {
         return Err(NO_MODEL_STATUS.trim_start_matches("Error: ").to_string());
     }
 
+    // What is actually loaded here is the bundled model, even if the settings
+    // name an imported one that failed to load: recording that keeps the
+    // difference visible, so the imported model is retried on the next reload.
+    let builtin_config = EngineConfig {
+        active_model: None,
+        model_stamp: None,
+        ..config
+    };
+
+    if let Some(engine) = unpark(&builtin_config, &files_dir) {
+        *GLOBAL_ENGINE.lock().unwrap() = Some(engine);
+        *LOADED_CONFIG.lock().unwrap() = Some((files_dir, builtin_config));
+        notify_status(env, context, loaded_ready_status().unwrap_or("Ready"));
+        return Ok(());
+    }
+
     if let Err(msg) = check_cpu_features() {
         notify_status(env, context, &format!("Error: {msg}"));
         return Err(msg);
@@ -820,15 +1095,6 @@ fn do_load(env: &mut JNIEnv, context: &JObject) -> Result<(), String> {
     })?;
 
     notify_status(env, context, "Loading model...");
-
-    // What is actually loaded here is the bundled model, even if the settings
-    // name an imported one that failed to load: recording that keeps the
-    // difference visible, so the imported model is retried on the next reload.
-    let builtin_config = EngineConfig {
-        active_model: None,
-        model_stamp: None,
-        ..config
-    };
 
     match Engine::load(&path, language, &files_dir, translate, threads) {
         Ok(engine) => {
@@ -848,3 +1114,7 @@ fn do_load(env: &mut JNIEnv, context: &JObject) -> Result<(), String> {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "latency_bench.rs"]
+mod latency_bench;
