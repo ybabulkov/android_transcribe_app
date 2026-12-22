@@ -24,7 +24,8 @@ unsafe impl Send for SendStream {}
 unsafe impl Sync for SendStream {}
 
 pub struct VoiceSessionState {
-    pub stream: Option<SendStream>,
+    /// Shared with the thread that reopens the microphone after an interruption.
+    pub stream: Arc<Mutex<Option<SendStream>>>,
     pub audio_buffer: Arc<Mutex<Vec<f32>>>,
     pub jvm: Arc<jni::JavaVM>,
     pub target_ref: GlobalRef,
@@ -83,7 +84,7 @@ pub fn init_session(env: JNIEnv, target: JObject) -> VoiceSessionState {
     let target_ref = env.new_global_ref(&target).expect("Failed to ref target");
 
     let state = VoiceSessionState {
-        stream: None,
+        stream: Arc::default(),
         audio_buffer: Arc::new(Mutex::new(Vec::new())),
         jvm: vm_arc.clone(),
         target_ref: target_ref.clone(),
@@ -110,29 +111,9 @@ pub fn init_session(env: JNIEnv, target: JObject) -> VoiceSessionState {
 /// Java-side `onAutoStop()` callback, which is expected to stop the recording
 /// the same way a manual tap would.
 pub fn start_recording(mut env: JNIEnv, state: &mut VoiceSessionState, auto_stop: bool, save_to: Option<PathBuf>) {
-    let host = cpal::default_host();
-    let device = match host.default_input_device() {
-        Some(d) => d,
-        None => {
-            notify_status(
-                &mut env,
-                state.target_ref.as_obj(),
-                "Error: no microphone available. Check permissions.",
-            );
-            return;
-        }
-    };
-
-    let config = cpal::StreamConfig {
-        channels: 1,
-        sample_rate: cpal::SampleRate(16000),
-        buffer_size: cpal::BufferSize::Default,
-    };
-
     // A fresh buffer, not a cleared one: the writer of the previous
     // recording may still be saving its last second.
     state.audio_buffer = Arc::new(Mutex::new(Vec::new()));
-    let buffer_clone = state.audio_buffer.clone();
 
     // End any previous session's monitor, then arm a fresh flag.
     state.session_active.store(false, Ordering::SeqCst);
@@ -145,47 +126,20 @@ pub fn start_recording(mut env: JNIEnv, state: &mut VoiceSessionState, auto_stop
         None
     };
 
-    let jvm = state.jvm.clone();
-    let target_ref = state.target_ref.clone();
-    let last_sent = state.last_level_sent.clone();
-    let endpoint_cb = endpoint.clone();
+    state.stream = Arc::default();
+    let microphone = Microphone {
+        stream: state.stream.clone(),
+        buffer: state.audio_buffer.clone(),
+        active: session_active.clone(),
+        endpoint: endpoint.clone(),
+        jvm: state.jvm.clone(),
+        target_ref: state.target_ref.clone(),
+        last_level_sent: state.last_level_sent.clone(),
+    };
 
-    let stream = device.build_input_stream(
-        &config,
-        move |data: &[f32], _: &_| {
-            buffer_clone.lock().unwrap().extend_from_slice(data);
-
-            // compute RMS
-            let mut sum = 0.0f32;
-            for &x in data {
-                sum += x * x;
-            }
-            let rms = (sum / (data.len().max(1) as f32)).sqrt();
-            let level = (rms * 6.0).clamp(0.0, 1.0);
-
-            if let Some(ep) = &endpoint_cb {
-                ep.lock().unwrap().push(data);
-            }
-
-            // throttle updates
-            let mut last = last_sent.lock().unwrap();
-            if last.elapsed() >= std::time::Duration::from_millis(50) {
-                *last = std::time::Instant::now();
-
-                if let Ok(mut env) = jvm.attach_current_thread() {
-                    let obj = target_ref.as_obj();
-                    notify_level(&mut env, obj, level);
-                }
-            }
-        },
-        |e| log::error!("Stream err: {}", e),
-        None,
-    );
-
-    match stream {
-        Ok(s) => {
-            s.play().ok();
-            state.stream = Some(SendStream(s));
+    match microphone.open() {
+        Ok(stream) => {
+            *state.stream.lock().unwrap() = Some(stream);
             state.writer = save_to.and_then(|path| {
                 RecordingWriter::start(path, state.audio_buffer.clone())
                     .map_err(|e| log::error!("Could not start saving the recording: {e}"))
@@ -240,11 +194,107 @@ pub fn start_recording(mut env: JNIEnv, state: &mut VoiceSessionState, auto_stop
             }
         }
         Err(e) => {
-            notify_status(
-                &mut env,
-                state.target_ref.as_obj(),
-                &format!("Error: failed to open microphone: {}", e),
-            );
+            session_active.store(false, Ordering::SeqCst);
+            notify_status(&mut env, state.target_ref.as_obj(), &e);
+        }
+    }
+}
+
+/// What it takes to open the microphone for a recording, and to open it again
+/// if Android takes it away, e.g. because a headset was plugged in.
+#[derive(Clone)]
+struct Microphone {
+    stream: Arc<Mutex<Option<SendStream>>>,
+    buffer: Arc<Mutex<Vec<f32>>>,
+    /// False once the recording has ended.
+    active: Arc<AtomicBool>,
+    endpoint: Option<Arc<Mutex<Endpointer>>>,
+    jvm: Arc<JavaVM>,
+    target_ref: GlobalRef,
+    last_level_sent: Arc<Mutex<Instant>>,
+}
+
+impl Microphone {
+    fn open(&self) -> Result<SendStream, String> {
+        let device = cpal::default_host()
+            .default_input_device()
+            .ok_or("Error: no microphone available. Check permissions.")?;
+        let config = cpal::StreamConfig {
+            channels: 1,
+            sample_rate: cpal::SampleRate(16000),
+            buffer_size: cpal::BufferSize::Default,
+        };
+        let failed = |e: String| format!("Error: failed to open microphone: {e}");
+
+        let mic = self.clone();
+        let lost = self.clone();
+        // A lost stream can report more than one error.
+        let reopening = AtomicBool::new(false);
+        let stream = device
+            .build_input_stream(
+                &config,
+                move |data: &[f32], _: &_| mic.receive(data),
+                move |e| {
+                    log::error!("Stream err: {e}");
+                    if !reopening.swap(true, Ordering::SeqCst) {
+                        let lost = lost.clone();
+                        // A stream must not be closed from its own callback.
+                        std::thread::spawn(move || lost.reopen());
+                    }
+                },
+                None,
+            )
+            .map_err(|e| failed(e.to_string()))?;
+        stream.play().map_err(|e| failed(e.to_string()))?;
+        Ok(SendStream(stream))
+    }
+
+    /// Continues the recording with a new stream; tries until it ends.
+    fn reopen(&self) {
+        loop {
+            {
+                // Held while opening, so that a stop can't miss the new stream.
+                let mut stream = self.stream.lock().unwrap();
+                if !self.active.load(Ordering::SeqCst) {
+                    return;
+                }
+                *stream = None;
+                match self.open() {
+                    Ok(new) => {
+                        *stream = Some(new);
+                        log::info!("microphone reopened");
+                        return;
+                    }
+                    Err(e) => log::warn!("{e}"),
+                }
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+    }
+
+    fn receive(&self, data: &[f32]) {
+        self.buffer.lock().unwrap().extend_from_slice(data);
+
+        // compute RMS
+        let mut sum = 0.0f32;
+        for &x in data {
+            sum += x * x;
+        }
+        let rms = (sum / (data.len().max(1) as f32)).sqrt();
+        let level = (rms * 6.0).clamp(0.0, 1.0);
+
+        if let Some(ep) = &self.endpoint {
+            ep.lock().unwrap().push(data);
+        }
+
+        // throttle updates
+        let mut last = self.last_level_sent.lock().unwrap();
+        if last.elapsed() >= Duration::from_millis(50) {
+            *last = Instant::now();
+
+            if let Ok(mut env) = self.jvm.attach_current_thread() {
+                notify_level(&mut env, self.target_ref.as_obj(), level);
+            }
         }
     }
 }
@@ -252,7 +302,7 @@ pub fn start_recording(mut env: JNIEnv, state: &mut VoiceSessionState, auto_stop
 pub fn stop_recording(mut env: JNIEnv, state: &mut VoiceSessionState) {
     // Drop the stream to stop recording; end the auto-stop monitor if running.
     state.session_active.store(false, Ordering::SeqCst);
-    state.stream = None;
+    *state.stream.lock().unwrap() = None;
 
     let writer = state.writer.take();
     let live = state.live.take();
@@ -407,7 +457,7 @@ fn spawn_transcription(
 
 pub fn cancel_recording(mut env: JNIEnv, state: &mut VoiceSessionState) {
     state.session_active.store(false, Ordering::SeqCst);
-    state.stream = None;
+    *state.stream.lock().unwrap() = None;
     // Writes the rest of the audio to disk in the background.
     state.writer = None;
     // Stops the transcription and drops its text.

@@ -4,6 +4,7 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.content.res.ColorStateList;
+import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
 import android.speech.RecognizerIntent;
@@ -31,6 +32,7 @@ import java.util.ArrayList;
 public class MainActivity extends AppCompatActivity {
     private static final String TAG = "MainActivity";
     private static final int PERM_REQ_CODE = 101;
+    private static final int PERM_REQ_NOTIFICATIONS = 103;
     private static final int REQ_VOICE_TEST = 202;
 
     static {
@@ -160,6 +162,7 @@ public class MainActivity extends AppCompatActivity {
 
         // Initial check
         updateVoiceInputStatus();
+        if (savedInstanceState == null) requestNotifications();
     }
 
     @Override
@@ -342,6 +345,20 @@ public class MainActivity extends AppCompatActivity {
     private void checkAndRequestPermissions() {
         if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{android.Manifest.permission.RECORD_AUDIO}, PERM_REQ_CODE);
+        } else {
+            requestNotifications();
+        }
+    }
+
+    /** For the Stop button while the keyboard records in the background. Android asks at most twice. */
+    private void requestNotifications() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                && checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
+                        == PackageManager.PERMISSION_GRANTED
+                && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                        != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS},
+                    PERM_REQ_NOTIFICATIONS);
         }
     }
 
@@ -349,6 +366,7 @@ public class MainActivity extends AppCompatActivity {
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         if (requestCode == PERM_REQ_CODE) {
             updateVoiceInputStatus();
+            requestNotifications();
         }
     }
 

@@ -78,7 +78,7 @@ public class RustInputMethodService extends InputMethodService {
     private boolean isTranscribing = false;
     // A model/language switch tapped while recording or transcribing. Lives on
     // the service (not the view) so it survives onCreateInputView rebuilds.
-    private final PendingSwitchState pendingSwitch = new PendingSwitchState();
+    private PendingSwitchState pendingSwitch = new PendingSwitchState();
     private QuickSwitchBarHelper quickSwitchBar;
     private final QuickSwitchBarHelper.Host quickSwitchHost = new QuickSwitchBarHelper.Host() {
         @Override
@@ -136,7 +136,7 @@ public class RustInputMethodService extends InputMethodService {
     private static final long REPEAT_INTERVAL = 50; // ms between repeats
     private Runnable backspaceRepeatRunnable;
     private Runnable spaceRepeatRunnable;
-    private final AudioFocusPauser audioPauser = new AudioFocusPauser();
+    private AudioFocusPauser audioPauser = new AudioFocusPauser();
     private boolean pauseAudioActive = false;
     // Whether an editor is currently focused/started for input. Tracked via
     // onStartInput/onFinishInput because getCurrentInputConnection() returns a
@@ -154,8 +154,15 @@ public class RustInputMethodService extends InputMethodService {
     // when transcription finished. This happens on long transcribes where the
     // target field (e.g. a web field in Firefox/Gemini) drops focus while we
     // process audio. Flushed from onStartInputView once a field is focused
-    // again so the text is never lost.
-    private String pendingCommitText = null;
+    // again so the text is never lost. Static: Android destroys this service
+    // when the user changes to another keyboard.
+    private static String pendingCommitText = null;
+
+    /** The latest instance. Outlives onDestroy() while it has a recording to finish. */
+    private static RustInputMethodService current;
+    private boolean destroyed = false;
+    /** Took over this instance's recording after onDestroy(); gets the callbacks from Rust. */
+    private RustInputMethodService successor;
 
     @Override
     public void onCreate() {
@@ -163,12 +170,43 @@ public class RustInputMethodService extends InputMethodService {
         mainHandler = new Handler(Looper.getMainLooper());
         recordings = new RecordingStore(getFilesDir());
         Log.d(TAG, "Service onCreate");
+        if (current != null && current.destroyed) takeOver(current);
+        current = this;
         try {
             initNative(this);
         } catch (Throwable t) {
             // Native may be unavailable (e.g. wrong-ABI emulator); don't crash the IME.
             Log.e(TAG, "Error in initNative", t);
         }
+    }
+
+    /** Continues the recording that ran on while another keyboard was in use. */
+    private void takeOver(RustInputMethodService old) {
+        old.successor = this;
+        isRecording = old.isRecording;
+        isTranscribing = old.isTranscribing;
+        currentTake = old.currentTake;
+        takeModel = old.takeModel;
+        takeLanguage = old.takeLanguage;
+        lastStatus = old.lastStatus;
+        pendingSwitch = old.pendingSwitch;
+        audioPauser = old.audioPauser;
+        pauseAudioActive = old.pauseAudioActive;
+    }
+
+    /** Where callbacks for this instance go. */
+    private RustInputMethodService receiver() {
+        RustInputMethodService service = this;
+        while (service.successor != null) service = service.successor;
+        return service;
+    }
+
+    static void stopFromNotification() {
+        if (current != null && current.isRecording) current.finishCapture();
+    }
+
+    static void discardPendingText() {
+        pendingCommitText = null;
     }
 
     @Override
@@ -226,10 +264,11 @@ public class RustInputMethodService extends InputMethodService {
             setHistoryOpen(false);
             historyButton.setEnabled(!isRecording);
 
-            // Tap: leave right away; a running recording is kept in the
-            // history but not transcribed. Long press: transcribe it first.
+            // Tap: leave right away; a running recording continues (or is
+            // kept in the history if it may not run in the background).
+            // Long press: transcribe it first.
             switchKeyboardButton.setOnClickListener(v -> {
-                discardCapture();
+                if (isStopOnHideEnabled()) discardCapture();
                 switchAwayFromVoiceKeyboard();
             });
             switchKeyboardButton.setOnLongClickListener(v -> {
@@ -351,7 +390,11 @@ public class RustInputMethodService extends InputMethodService {
                 }
             });
 
-            tintRecordButton(false);
+            if (isRecording) {
+                updateRecordButtonUI(true);
+            } else {
+                tintRecordButton(false);
+            }
             updateUiState();
             return view;
         } catch (Exception e) {
@@ -605,17 +648,30 @@ public class RustInputMethodService extends InputMethodService {
             inputView.setKeepScreenOn(recording);
         }
         tintRecordButton(recording);
-        if (recording) {
-            statusView.setText(R.string.ime_listening);
-            hintView.setText(R.string.ime_tap_to_stop);
-        } else {
-            statusView.setText(R.string.voice_processing);
-            hintView.setText(R.string.ime_tap_to_record);
-            if (micLevelView != null) micLevelView.setLevel(0f);
+        // No views yet if this service has just taken over a recording.
+        if (statusView != null) {
+            statusView.setText(recording ? R.string.ime_listening : R.string.voice_processing);
         }
+        if (hintView != null) {
+            hintView.setText(recording ? R.string.ime_tap_to_stop : R.string.ime_tap_to_record);
+        }
+        if (!recording && micLevelView != null) micLevelView.setLevel(0f);
         // Never let the generic hint overwrite the "Next: ..." one.
         applyPendingHint();
         updateRedoButton();
+        updateRecordingService();
+    }
+
+    /** Matches the notification, and the right to use the microphone, to the session. */
+    private void updateRecordingService() {
+        if (isRecording) {
+            if (!isStopOnHideEnabled()) RecordingService.recording(this);
+        } else if (isTranscribing) {
+            RecordingService.processing();
+        } else {
+            RecordingService.end();
+            if (destroyed && successor == null) release();
+        }
     }
 
     private void setHistoryOpen(boolean open) {
@@ -652,6 +708,7 @@ public class RustInputMethodService extends InputMethodService {
         pendingSwitchBack = false;
         lastStatus = "Ready";
         releaseAudioFocus();
+        updateRecordingService();
         if (quickSwitchBar != null) quickSwitchBar.flushPending();
         updateUiState();
         return true;
@@ -791,8 +848,22 @@ public class RustInputMethodService extends InputMethodService {
     public void onDestroy() {
         setHistoryOpen(false);
         super.onDestroy();
+        destroyed = true;
+        windowVisible = false;
+        inputActive = false;
+        if (isRecording && isStopOnHideEnabled()) {
+            discardCapture();
+        } else if (!isRecording && !isTranscribing) {
+            release();
+        }
+        // Otherwise the user only changed to another keyboard: finish the
+        // recording, or hand it to the next instance.
+    }
+
+    private void release() {
         cleanupNative(this);
         releaseAudioFocus();
+        if (current == this) current = null;
     }
 
     // Native methods
@@ -806,26 +877,29 @@ public class RustInputMethodService extends InputMethodService {
 
     // Called from Rust
     public void onStatusUpdate(String status) {
-        mainHandler.post(() -> {
-            if (status == null) return;
-            Log.d(TAG, "Status: " + status);
-            lastStatus = status;
-            if (ModelStore.isTerminalSessionStatus(status, isRecording, isTranscribing)) {
-                if (isRecording) updateRecordButtonUI(false);
-                isTranscribing = false;
-                if (historyOpen) refreshHistoryPanel();
-                if (quickSwitchBar != null) quickSwitchBar.flushPending();
-                if (pendingSwitchBack && status.startsWith("Error")) {
-                    pendingSwitchBack = false;
-                    switchAwayFromVoiceKeyboard();
-                }
+        mainHandler.post(() -> receiver().handleStatus(status));
+    }
+
+    private void handleStatus(String status) {
+        if (status == null) return;
+        Log.d(TAG, "Status: " + status);
+        lastStatus = status;
+        if (ModelStore.isTerminalSessionStatus(status, isRecording, isTranscribing)) {
+            if (isRecording) updateRecordButtonUI(false);
+            isTranscribing = false;
+            if (historyOpen) refreshHistoryPanel();
+            if (quickSwitchBar != null) quickSwitchBar.flushPending();
+            if (pendingSwitchBack && status.startsWith("Error")) {
+                pendingSwitchBack = false;
+                switchAwayFromVoiceKeyboard();
             }
-            updateUiState();
-            // A warm-up error mid-recording must not resume the paused media.
-            if (status.startsWith("Error") && !isRecording) {
-                releaseAudioFocus();
-            }
-        });
+        }
+        updateUiState();
+        // A warm-up error mid-recording must not resume the paused media.
+        if (status.startsWith("Error") && !isRecording) {
+            releaseAudioFocus();
+        }
+        if (!isRecording && !isTranscribing) updateRecordingService();
     }
 
     private void updateUiState() {
@@ -869,44 +943,47 @@ public class RustInputMethodService extends InputMethodService {
 
     // Called from Rust
     public void onTextTranscribed(String text) {
-        mainHandler.post(() -> {
-            isTranscribing = false;
-            lastStatus = "Ready";
-            saveTranscript(text);
-            if (text == null || text.trim().isEmpty()) {
-                // Nothing recognized — don't insert a stray space.
-                updateRecordButtonUI(false);
-                updateUiState();
-                if (statusView != null) statusView.setText(R.string.voice_no_speech);
-                releaseAudioFocus();
-                if (quickSwitchBar != null) quickSwitchBar.flushPending();
-                if (pendingSwitchBack) {
-                    pendingSwitchBack = false;
-                    switchAwayFromVoiceKeyboard();
-                }
-                return;
-            }
-            String committed = text + " ";
-            InputConnection ic = getCurrentInputConnection();
-            if (inputActive && ic != null) {
-                commitTake(ic, committed);
-            } else {
-                // No editor is focused right now (common on long transcribes where
-                // a web field in Firefox/Gemini dropped focus while we processed
-                // audio). Committing now would be silently dropped, so defer the
-                // text until a field is focused again instead of losing it.
-                pendingCommitText = committed;
-            }
-            releaseAudioFocus();
+        mainHandler.post(() -> receiver().handleText(text));
+    }
+
+    private void handleText(String text) {
+        isTranscribing = false;
+        lastStatus = "Ready";
+        saveTranscript(text);
+        if (text == null || text.trim().isEmpty()) {
+            // Nothing recognized — don't insert a stray space.
             updateRecordButtonUI(false);
             updateUiState();
-            if (statusView != null) statusView.setText(R.string.ime_tap_to_record);
+            if (statusView != null) statusView.setText(R.string.voice_no_speech);
+            releaseAudioFocus();
             if (quickSwitchBar != null) quickSwitchBar.flushPending();
             if (pendingSwitchBack) {
                 pendingSwitchBack = false;
                 switchAwayFromVoiceKeyboard();
             }
-        });
+            return;
+        }
+        String committed = text + " ";
+        InputConnection ic = getCurrentInputConnection();
+        if (inputActive && ic != null) {
+            commitTake(ic, committed);
+        } else {
+            // No editor is focused right now (common on long transcribes where
+            // a web field in Firefox/Gemini dropped focus while we processed
+            // audio). Committing now would be silently dropped, so defer the
+            // text until a field is focused again instead of losing it.
+            pendingCommitText = committed;
+            if (!windowVisible) RecordingService.offerText(this, text);
+        }
+        releaseAudioFocus();
+        updateRecordButtonUI(false);
+        updateUiState();
+        if (statusView != null) statusView.setText(R.string.ime_tap_to_record);
+        if (quickSwitchBar != null) quickSwitchBar.flushPending();
+        if (pendingSwitchBack) {
+            pendingSwitchBack = false;
+            switchAwayFromVoiceKeyboard();
+        }
     }
 
     /**
@@ -959,12 +1036,15 @@ public class RustInputMethodService extends InputMethodService {
         if (ic != null) {
             commitTake(ic, pendingCommitText);
             pendingCommitText = null;
+            RecordingService.withdrawText(this);
         }
     }
+
     public void onAudioLevel(float level) {
-        if (micLevelView != null) {
-            mainHandler.post(() -> micLevelView.setLevel(level));
-        }
+        mainHandler.post(() -> {
+            MicLevelView view = receiver().micLevelView;
+            if (view != null) view.setLevel(level);
+        });
     }
 
     private boolean isPauseAudioEnabled() {

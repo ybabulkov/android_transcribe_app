@@ -6,6 +6,8 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
@@ -127,6 +129,12 @@
         <service
             android:name=".LiveSubtitleService"
             android:foregroundServiceType="mediaProjection"
+            android:exported="false" />
+
+        <!-- Lets the keyboard keep recording while it isn't on screen -->
+        <service
+            android:name=".RecordingService"
+            android:foregroundServiceType="microphone"
             android:exported="false" />
 
         <!-- Speech-to-text provider for other keyboards (SwiftKey, Gboard, …).

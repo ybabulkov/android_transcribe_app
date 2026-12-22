@@ -2,6 +2,7 @@ use jni::objects::{JClass, JObject, JString};
 use jni::sys::jboolean;
 use jni::JNIEnv;
 use once_cell::sync::Lazy;
+use std::sync::atomic::Ordering;
 use std::sync::Mutex;
 
 use crate::voice_session::{self, notify_status, VoiceSessionState};
@@ -14,8 +15,18 @@ pub unsafe extern "system" fn Java_dev_notune_transcribe_RustInputMethodService_
     _class: JClass,
     service: JObject,
 ) {
-    let state = voice_session::init_session(env, service);
-    *IME_STATE.lock().unwrap() = Some(state);
+    let mut guard = IME_STATE.lock().unwrap();
+    // The user came back from another keyboard while still recording: Android
+    // made a new service, but the recording goes on.
+    if let Some(state) = guard.as_mut() {
+        if state.session_active.load(Ordering::SeqCst) {
+            if let Ok(service) = env.new_global_ref(&service) {
+                state.target_ref = service;
+            }
+            return;
+        }
+    }
+    *guard = Some(voice_session::init_session(env, service));
 }
 
 /// Only clears the session if it belongs to `service` (see recognize.rs).
