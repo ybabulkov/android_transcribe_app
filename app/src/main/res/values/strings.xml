@@ -176,15 +176,15 @@
     <string name="subs_capture_denied">Screen capture was denied</string>
 
     <string name="history_button_desc">Recordings</string>
-    <string name="history_all">All recordings</string>
+    <string name="history_all">Play, share or delete</string>
     <string name="redo_in">Redo in %1$s</string>
     <string name="transcribe">Transcribe</string>
     <string name="transcribe_again">Transcribe again</string>
     <string name="recording_not_transcribed">Not transcribed yet</string>
     <string name="recording_just_now">Just now</string>
     <string name="recordings_title">Recordings</string>
-    <string name="recordings_desc">Everything you dictate is saved on this phone, so you can transcribe it again in another language or model.</string>
-    <string name="recordings_info">Pick a model and language, then transcribe any recording again. Using %1$s; above %2$s the oldest audio is deleted.</string>
+    <string name="recordings_desc">Your latest dictations are saved on this phone, so you can transcribe them again in another language or model.</string>
+    <string name="recordings_info">Pick a model and language, then transcribe a recording again. The last %1$d are kept.</string>
     <string name="btn_recordings">Open recordings</string>
     <string name="recording_play">Play</string>
     <string name="recording_stop">Stop</string>

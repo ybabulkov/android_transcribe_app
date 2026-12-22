@@ -66,18 +66,21 @@ public class RecordingStoreTest {
     }
 
     @Test
-    public void onlyTheOldestAudioIsDroppedAndItsTextStays() throws Exception {
-        for (long id = 1; id <= 3; id++) {
-            writeAudio(id, 1000);
-            store.saveTranscript(id, "text " + id, "", "");
-        }
-        store.dropOldAudio(2 * (44 + 32_000));
-        assertNull(store.load(1).audio);
-        assertEquals("text 1", store.load(1).text);
-        assertTrue(store.audioFile(2).exists());
+    public void onlyTheLatestEightTakesAreKept() throws Exception {
+        for (long id = 1; id <= 9; id++) writeAudio(id, 1000);
+        store.saveTranscript(1, "oldest", "", "");
+        assertEquals(Arrays.asList(9L, 8L, 7L, 6L, 5L, 4L, 3L, 2L), store.ids());
+        assertFalse(store.audioFile(1).exists());
+        assertNull(store.load(1).text);
+
+        writeAudio(store.newRecording(10), 1000);
+        assertEquals(10L, (long) store.ids().get(0));
+        assertEquals(8, store.ids().size());
+        store.newRecording(11);
+        assertFalse(store.audioFile(2).exists());
         assertTrue(store.audioFile(3).exists());
-        store.delete(1);
-        assertEquals(Arrays.asList(3L, 2L), store.ids());
+        store.deleteAll();
+        assertEquals(Collections.emptyList(), store.ids());
     }
 
     @Test

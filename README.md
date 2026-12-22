@@ -57,15 +57,15 @@ Switch speech model or language right on the voice keyboard and the voice popup.
   The keyboard-switch key works the same way: tap to leave now, long-press to transcribe first and then leave.
 - **Canary needs a language.** Canary models can't auto-detect a language. If one is selected with the language set to *auto*, the mod applies your last explicit choice (Bulgarian by default).
 
-### 2. Every recording is kept
+### 2. The last 8 recordings are kept
 
 Your words don't get lost anymore.
 
-- **Every recording is kept**, written to storage while you speak, even if you cancel it, it comes back empty or the app is killed. The 🕘 **history button** on the voice keyboard lists them. Tap a row to insert its text.
+- **Your last 8 recordings are kept**, written to storage while you speak, even if you cancel it, it comes back empty or the app is killed. The 🕘 **history button** on the voice keyboard lists them. Tap a row to insert its text.
 - Each transcript is saved **before** it's typed into the text field. If inserting fails (the app lost focus, the field changed), the text is still in the history.
 - **Transcribe again** (the arrow on a row) runs that recording again with the model and language chips selected *now*.
 - **Redo in EN / BG**: right after a transcription, one tap runs the same recording in the other language and replaces the text that was typed.
-- The **Recordings** screen in the app lists everything, with play, copy, share, delete and *Delete all*.
+- The **Recordings** screen in the app lists them with play, copy, share, delete and *Delete all*.
 - Both stay in private app storage and are **excluded from cloud backup and device transfer**.
 
 ### 3. No more "Processing…" forever
@@ -88,7 +88,7 @@ The bundled model is **NVIDIA Canary 1B v2 (Q8)** instead of Parakeet TDT 0.6B. 
 | Offline voice input, voice keyboard, live subtitles | ✅ | ✅ |
 | Switch model / language from the keyboard | — | ✅ one tap |
 | Change language without reloading the model | — | ✅ |
-| History of all recordings | — | ✅ |
+| History of the last 8 recordings | — | ✅ |
 | Transcribe any recording again | — | ✅ |
 | Stuck-on-Processing fixes | — | ✅ |
 | Built-in model | Parakeet TDT 0.6B v3 | Canary 1B v2 |
@@ -189,7 +189,7 @@ If you have the converted file, open **Manage speech models**, tap **Import mode
 ## 🔒 Privacy
 
 - No internet permission; audio never leaves the device.
-- The mod stores your recordings (16 kHz mono WAV, about 1.9 MB per minute) and their transcripts in private app storage. They are excluded from backups. Above 2 GB (about 18 hours) the oldest audio is deleted; delete anything yourself in **Recordings**.
+- The mod stores your recordings (16 kHz mono WAV, about 1.9 MB per minute) and their transcripts in private app storage. They are excluded from backups. Only the last 8 are kept; delete them yourself in **Recordings**.
 
 ---
 

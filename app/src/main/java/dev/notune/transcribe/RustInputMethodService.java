@@ -66,7 +66,6 @@ public class RustInputMethodService extends InputMethodService {
     private LinearLayout historyList;
     private View historyEmpty;
     private boolean historyOpen;
-    private static final int HISTORY_ROWS = 30;
     // Night flag the current input view was inflated with, so it can be rebuilt
     // if the theme preference changes while this process stays alive.
     private boolean viewIsNight = false;
@@ -662,7 +661,6 @@ public class RustInputMethodService extends InputMethodService {
         historyList.removeAllViews();
         long now = System.currentTimeMillis();
         for (long id : recordings.ids()) {
-            if (historyList.getChildCount() == HISTORY_ROWS) break;
             addHistoryRow(recordings.load(id), now);
         }
         historyEmpty.setVisibility(historyList.getChildCount() == 0 ? View.VISIBLE : View.GONE);

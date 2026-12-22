@@ -5,7 +5,6 @@ import android.content.ClipboardManager;
 import android.content.Intent;
 import android.media.MediaPlayer;
 import android.os.Bundle;
-import android.text.format.Formatter;
 import android.util.Log;
 import android.view.LayoutInflater;
 import android.view.View;
@@ -30,7 +29,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * All saved takes: transcribe one again with the model and language picked in
+ * The saved takes: transcribe one again with the model and language picked in
  * the chip bar, listen to it, copy its text, share or delete it.
  */
 public class RecordingsActivity extends AppCompatActivity {
@@ -109,9 +108,8 @@ public class RecordingsActivity extends AppCompatActivity {
     private void reload() {
         ids.clear();
         ids.addAll(recordings.ids());
-        ((TextView) findViewById(R.id.recordings_info)).setText(getString(R.string.recordings_info,
-                Formatter.formatShortFileSize(this, recordings.audioBytes()),
-                Formatter.formatShortFileSize(this, RecordingStore.MAX_AUDIO_BYTES)));
+        ((TextView) findViewById(R.id.recordings_info)).setText(
+                getString(R.string.recordings_info, RecordingStore.MAX_TAKES));
         findViewById(R.id.recordings_empty).setVisibility(ids.isEmpty() ? View.VISIBLE : View.GONE);
         adapter.notifyDataSetChanged();
     }

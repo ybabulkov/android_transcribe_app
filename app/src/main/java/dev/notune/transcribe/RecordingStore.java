@@ -15,14 +15,14 @@ import java.util.Set;
 import java.util.TreeSet;
 
 /**
- * Every take the user recorded, in {@code files/recordings/}: the audio as
+ * The latest takes the user recorded, in {@code files/recordings/}: the audio as
  * {@code <id>.wav} (written by src/recording.rs while recording) and its latest
  * transcript as {@code <id>.txt}. The id is the start time in milliseconds.
  * Pure Java: no Android dependencies.
  */
 public final class RecordingStore {
-    /** Oldest audio beyond this is deleted (about 18 hours); transcripts stay. */
-    static final long MAX_AUDIO_BYTES = 2L * 1024 * 1024 * 1024;
+    /** Older takes are deleted, audio and transcript. */
+    static final int MAX_TAKES = 8;
     private static final long WAV_HEADER_BYTES = 44;
     private static final long WAV_BYTES_PER_MS = 32;
     private static final String AUDIO = ".wav";
@@ -30,7 +30,7 @@ public final class RecordingStore {
 
     public static final class Entry {
         public final long id;
-        /** Null if only the transcript is left. */
+        /** Null for a transcript taken over from an older version. */
         public final File audio;
         public final long durationMs;
         /** Null if it was never transcribed, empty if no speech was recognized. */
@@ -60,9 +60,9 @@ public final class RecordingStore {
         this.dir = new File(filesDir, "recordings");
     }
 
-    /** Makes room if needed and returns the id for a take starting now. */
+    /** Returns the id for a take starting now. */
     public long newRecording(long now) {
-        dropOldAudio(MAX_AUDIO_BYTES);
+        dropOldTakes();
         long id = now;
         while (audioFile(id).exists() || transcriptFile(id).exists()) id++;
         return id;
@@ -76,8 +76,13 @@ public final class RecordingStore {
         return new File(dir, id + TRANSCRIPT);
     }
 
-    /** Ids of all takes, newest first. */
+    /** Ids of the kept takes, newest first. */
     public List<Long> ids() {
+        List<Long> ids = allIds();
+        return ids.subList(0, Math.min(ids.size(), MAX_TAKES));
+    }
+
+    private List<Long> allIds() {
         Set<Long> ids = new TreeSet<>(Collections.reverseOrder());
         String[] names = dir.list();
         if (names == null) return new ArrayList<>();
@@ -118,6 +123,7 @@ public final class RecordingStore {
             transcript.store(writer, null);
         }
         Files.move(temp.toPath(), transcriptFile(id).toPath(), StandardCopyOption.REPLACE_EXISTING);
+        dropOldTakes();
     }
 
     public void delete(long id) {
@@ -126,22 +132,12 @@ public final class RecordingStore {
     }
 
     public void deleteAll() {
-        for (long id : ids()) delete(id);
+        for (long id : allIds()) delete(id);
     }
 
-    public long audioBytes() {
-        long total = 0;
-        for (long id : ids()) total += audioFile(id).length();
-        return total;
-    }
-
-    void dropOldAudio(long maxBytes) {
-        long total = 0;
-        for (long id : ids()) {
-            File audio = audioFile(id);
-            total += audio.length();
-            if (total > maxBytes) audio.delete();
-        }
+    private void dropOldTakes() {
+        List<Long> ids = allIds();
+        for (long id : ids.subList(Math.min(ids.size(), MAX_TAKES), ids.size())) delete(id);
     }
 
     /** Takes over the single "last recording" and the texts older versions kept. */
