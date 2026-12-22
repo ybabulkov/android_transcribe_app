@@ -125,7 +125,10 @@ struct Progress {
     base: String,
     /// The two texts share no audio: nothing to match up.
     fresh: bool,
-    /// Texts didn't match up. The end result will come from a full run.
+    /// `start` and `base` before they last moved, to go back to if the texts
+    /// don't match up.
+    earlier: Option<(usize, String)>,
+    /// Texts didn't match up even so. The end result will come from a full run.
     failed: bool,
 }
 
@@ -164,22 +167,35 @@ impl Progress {
             self.start = speech - RATE;
             self.base = self.text.clone();
             self.fresh = true;
+            self.earlier = None;
         }
     }
 
     /// Takes the text of `window`. False if it can't be joined to the rest.
     fn accept(&mut self, window: Window, text: &str, audio: &[f32]) -> bool {
         let Some(joined) = self.joined(text) else {
-            self.failed = true;
+            self.failed = !self.step_back();
             return false;
         };
         self.text = joined;
         self.done = Some(window);
         if window.end - window.start > KEEP_WHOLE {
-            self.start = next_start(window, audio);
-            self.base = self.text.clone();
+            let start = next_start(window, audio);
+            let base = std::mem::replace(&mut self.base, self.text.clone());
+            // After a fresh start there is no overlap to go back to.
+            self.earlier = (!self.fresh).then_some((self.start, base));
+            self.start = start;
             self.fresh = false;
         }
+        true
+    }
+
+    /// Lets the next run start where the one before the last started.
+    fn step_back(&mut self) -> bool {
+        let Some((start, base)) = self.earlier.take() else {
+            return false;
+        };
+        (self.start, self.base) = (start, base);
         true
     }
 
@@ -206,9 +222,14 @@ impl Progress {
                 None => {}
                 Some((first, _)) => self.start_afresh_after_long_pause(first),
             }
-            let text = run(&audio[self.start..])?;
-            if let Some(text) = self.joined(&text) {
-                return Ok(text);
+            loop {
+                let text = run(&audio[self.start..])?;
+                if let Some(text) = self.joined(&text) {
+                    return Ok(text);
+                }
+                if !self.step_back() {
+                    break;
+                }
             }
             log::warn!("phrases don't match up; transcribing the whole recording");
         }
@@ -352,7 +373,8 @@ fn follow(
 
     engine::release_parked_if_low();
     while !stopped() {
-        std::thread::sleep(Duration::from_millis(30));
+        // Woken early by the stop.
+        std::thread::park_timeout(Duration::from_millis(30));
         {
             let recorded = buffer.lock().unwrap();
             if recorded.len() < audio.len() {
@@ -530,7 +552,9 @@ impl LiveSession {
                 job.abort.set();
             }
         }
-        let (progress, used, language) = self.worker.take()?.join().ok()??;
+        let worker = self.worker.take()?;
+        worker.thread().unpark();
+        let (progress, used, language) = worker.join().ok()??;
         let same = Arc::ptr_eq(&used, engine)
             && language_of(&engine.lock().unwrap_or_else(|p| p.into_inner())) == language;
         same.then_some(progress)
@@ -572,7 +596,10 @@ pub(crate) fn simulate(
         }
         let text = run(&audio[window.start..window.end]).unwrap();
         let ok = progress.accept(window, &text, heard);
-        note += if ok { "+" } else { "FAIL " };
+        if !ok {
+            println!("NO MATCH\n  base: {}\n  text: {text}", progress.text);
+        }
+        note += if ok { "+" } else { "x" };
         busy += cost;
         now += (cost * RATE as f64) as usize;
     }
@@ -670,14 +697,16 @@ mod tests {
         let text = progress.clone().finish(&audio, &mut run);
         assert_eq!(text.unwrap(), "one two three four five six");
 
-        // No common words: everything is run again.
-        let mut calls = 0;
+        // No common words: the stretch before is run again too, which here
+        // began at the start of the recording.
+        let mut lengths = Vec::new();
         let mut run = |a: &[f32]| {
-            calls += 1;
-            Ok(if a.len() == audio.len() { "all of it" } else { "other" }.to_string())
+            lengths.push(a.len());
+            Ok("nothing in common".to_string())
         };
-        assert_eq!(progress.finish(&audio, &mut run).unwrap(), "all of it");
-        assert_eq!(calls, 2);
+        let text = progress.finish(&audio, &mut run);
+        assert_eq!(text.unwrap(), "nothing in common");
+        assert!(lengths.len() == 2 && lengths[1] == audio.len());
     }
 
     #[test]

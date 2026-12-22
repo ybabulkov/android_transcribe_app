@@ -13,6 +13,10 @@
 //! takes BENCH_SPEED seconds per second of audio. BENCH_FILTER picks clips by
 //! comma-separated parts of their names. bgmasr also needs libonnxruntime.so
 //! on LD_LIBRARY_PATH.
+//!
+//! `checks` (with both BENCH_MODEL, a Canary, and BENCH_MODEL2, a bgmasr)
+//! tests what needs real models: stopping a run halfway, changing the
+//! language during a recording, and switching models.
 
 use super::*;
 
@@ -101,6 +105,95 @@ fn bench() {
             );
         }
     }
+}
+
+#[test]
+#[ignore]
+fn checks() {
+    let dir = std::env::temp_dir().join(format!("engine-checks-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("models")).unwrap();
+    std::os::unix::fs::symlink(var("BENCH_MODEL2").unwrap(), dir.join("models/bg.onnx")).unwrap();
+    std::fs::write(dir.join(MODEL_LANGUAGE_FILE), "en").unwrap();
+    let load = |path: &str| {
+        let e = Engine::load(Path::new(path), Some("en".into()), &dir, false, 4).unwrap();
+        Arc::new(Mutex::new(e))
+    };
+    let canary = load(&var("BENCH_MODEL").unwrap());
+    *GLOBAL_ENGINE.lock().unwrap() = Some(canary.clone());
+    *LOADED_CONFIG.lock().unwrap() = Some((dir.clone(), EngineConfig::read(&dir)));
+    let clip = clips().remove(0).1;
+    let expected = transcribe_speech(&canary, clip.clone()).unwrap();
+
+    // A stopped run ends quickly and doesn't disturb the next one.
+    let abort = AbortFlag::default();
+    let long = clip.repeat(40 * 16_000 / clip.len() + 1);
+    let (stopper, set_at) = (abort.clone(), Instant::now() + Duration::from_millis(400));
+    std::thread::spawn(move || {
+        std::thread::sleep(set_at - Instant::now());
+        stopper.set();
+    });
+    let (result, ..) = transcribe_abortable(&canary, long, &abort);
+    println!("CHECK\tstopped after {:?}", set_at.elapsed());
+    assert!(result.is_err() && set_at.elapsed() < Duration::from_millis(1500));
+    assert_eq!(transcribe_speech(&canary, clip.clone()).unwrap(), expected);
+
+    // Language changed in the middle: only the new language counts.
+    let record = |change: &dyn Fn()| {
+        let buffer = Arc::new(Mutex::new(Vec::new()));
+        let session = crate::live::start(buffer.clone());
+        let half = clip.len() / 2;
+        buffer.lock().unwrap().extend_from_slice(&clip[..half]);
+        buffer.lock().unwrap().extend([0.0; 8_000]);
+        std::thread::sleep(Duration::from_millis(300));
+        change();
+        buffer.lock().unwrap().extend_from_slice(&clip[half..]);
+        std::thread::sleep(Duration::from_millis(200));
+        let audio = std::mem::take(&mut *buffer.lock().unwrap());
+        let engine = current().unwrap();
+        let text = crate::live::finish(
+            Some(session),
+            &engine,
+            audio.clone(),
+            Instant::now(),
+            Duration::ZERO,
+        )
+        .unwrap()
+        .text;
+        (text, transcribe_speech(&engine, audio).unwrap())
+    };
+    let (text, alone) = record(&|| {
+        std::fs::write(dir.join(MODEL_LANGUAGE_FILE), "de").unwrap();
+        reset_if_stale();
+    });
+    println!("CHECK\tlanguage changed: {text}");
+    assert_eq!(text, alone);
+    assert_eq!(canary.lock().unwrap().language(), Some("de"));
+
+    // A model used before is back at once, with the language set by then.
+    std::fs::write(dir.join(ACTIVE_MODEL_FILE), "bg.onnx").unwrap();
+    let onnx = load(dir.join("models/bg.onnx").to_str().unwrap());
+    *PARKED.lock().unwrap() = Some((EngineConfig::read(&dir), onnx.clone()));
+    std::fs::write(dir.join(ACTIVE_MODEL_FILE), "").unwrap();
+    let (text, alone) = record(&|| {
+        std::fs::write(dir.join(ACTIVE_MODEL_FILE), "bg.onnx").unwrap();
+        let started = Instant::now();
+        reset_if_stale();
+        println!("CHECK\tswitched model in {:?}", started.elapsed());
+    });
+    println!("CHECK\tmodel changed: {text}");
+    assert!(Arc::ptr_eq(&current().unwrap(), &onnx));
+    assert_eq!(text, alone);
+    if PARKED.lock().unwrap().is_some() {
+        std::fs::write(dir.join(ACTIVE_MODEL_FILE), "").unwrap();
+        std::fs::write(dir.join(MODEL_LANGUAGE_FILE), "bg-BG").unwrap();
+        reset_if_stale();
+        assert!(Arc::ptr_eq(&current().unwrap(), &canary));
+        assert_eq!(canary.lock().unwrap().language(), Some("bg-BG"));
+        println!("CHECK\tswitched back");
+    } else {
+        println!("CHECK\ttoo little free memory to keep both models; switch back not tested");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// Plays `audio` into a recording buffer at the speed it was spoken.
