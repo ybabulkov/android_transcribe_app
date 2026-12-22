@@ -669,7 +669,8 @@ public class RustInputMethodService extends InputMethodService {
         } else if (isTranscribing) {
             RecordingService.processing();
         } else {
-            RecordingService.end();
+            // A late status for an old instance must not end a newer one's recording.
+            if (current == null || current == this) RecordingService.end();
             if (destroyed && successor == null) release();
         }
     }
@@ -851,6 +852,7 @@ public class RustInputMethodService extends InputMethodService {
         destroyed = true;
         windowVisible = false;
         inputActive = false;
+        pendingSwitchBack = false; // Already switched.
         if (isRecording && isStopOnHideEnabled()) {
             discardCapture();
         } else if (!isRecording && !isTranscribing) {

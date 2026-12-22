@@ -105,6 +105,17 @@ pub fn init_session(env: JNIEnv, target: JObject) -> VoiceSessionState {
     state
 }
 
+impl Drop for VoiceSessionState {
+    /// The stream's callbacks hold the `Arc` the stream is in, so it never
+    /// closes by itself: without this the microphone would stay on.
+    fn drop(&mut self) {
+        self.session_active.store(false, Ordering::SeqCst);
+        if let Ok(mut stream) = self.stream.lock() {
+            *stream = None;
+        }
+    }
+}
+
 /// Begin microphone capture, saving the audio to `save_to` as it comes in
 /// (kept even if the recording is canceled). With `auto_stop` set, a monitor thread watches
 /// for trailing silence after speech (or a no-speech timeout) and invokes the
@@ -126,6 +137,7 @@ pub fn start_recording(mut env: JNIEnv, state: &mut VoiceSessionState, auto_stop
         None
     };
 
+    *state.stream.lock().unwrap() = None;
     state.stream = Arc::default();
     let microphone = Microphone {
         stream: state.stream.clone(),
@@ -137,9 +149,13 @@ pub fn start_recording(mut env: JNIEnv, state: &mut VoiceSessionState, auto_stop
         last_level_sent: state.last_level_sent.clone(),
     };
 
+    // Locked until the stream is stored, so that a reopen can't come first.
+    let stream = state.stream.clone();
+    let mut slot = stream.lock().unwrap();
     match microphone.open() {
         Ok(stream) => {
-            *state.stream.lock().unwrap() = Some(stream);
+            *slot = Some(stream);
+            drop(slot);
             state.writer = save_to.and_then(|path| {
                 RecordingWriter::start(path, state.audio_buffer.clone())
                     .map_err(|e| log::error!("Could not start saving the recording: {e}"))

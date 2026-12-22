@@ -54,7 +54,7 @@ Switch speech model or language right on the voice keyboard and the voice popup.
   | **Long-press** a chip | What you said is transcribed first, then the switch is applied (the chip shows ⏱ and the hint says *Next: …*) |
   | *Auto-record* is on | After a tap-switch the keyboard starts listening again straight away |
 
-  The keyboard-switch key works the same way: tap to leave now, long-press to transcribe first and then leave.
+  The keyboard-switch key: tap to leave while the recording goes on, long-press to transcribe first and then leave.
 - **Canary needs a language.** Canary models can't auto-detect a language. If one is selected with the language set to *auto*, the mod applies your last explicit choice (Bulgarian by default).
 
 ### 2. The last 8 recordings are kept
@@ -147,7 +147,7 @@ Tap **Try voice input** on the home screen to test the whole flow.
 
 ### Dedicated voice keyboard
 
-Enable the **Offline Voice Input (Mod)** keyboard via *Open Keyboard Settings* on the home screen, switch to it, then tap **Tap to Record**. By default the recording keeps running even if you switch apps or the keyboard closes (turn off *Record in background* if you don't want that). The text is inserted when you come back. The chip bar sits above the record button, and the 🕘 history button is at the right of the status row.
+Enable the **Offline Voice Input (Mod)** keyboard via *Open Keyboard Settings* on the home screen, switch to it, then tap **Tap to Record**. By default the recording keeps running until you stop it, even if you switch apps, use another keyboard or turn the screen off (turn off *Record in background* if you don't want that). A notification shows that it's recording and has a **Stop** button; open the app once and allow notifications to see it. The text goes into the text field you're in; if there is none, it's inserted when you come back, and a notification offers to copy it. The chip bar sits above the record button, and the 🕘 history button is at the right of the status row.
 
 ### Live subtitles
 
