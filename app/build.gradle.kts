@@ -20,6 +20,8 @@ android {
         targetSdk = 36
         versionCode = 29
         versionName = "0.2.4-mod.5"
+        // Set by `ship apk`, so the app info shows exactly which build is installed.
+        versionNameSuffix = (project.findProperty("shipStamp") as String?)?.let { " ($it)" }
         ndk {
             abiFilters += targetAbis
         }
