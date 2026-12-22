@@ -13,10 +13,11 @@ final class RecordingLabels {
                 ? R.string.recording_not_transcribed : R.string.voice_no_speech);
     }
 
-    /** "5 min. ago · 1:23 · BG · Canary 1B v2" */
+    /** "5 minutes ago · 1:23 · BG · Canary 1B v2" */
     static String details(Context context, RecordingStore.Entry entry, long now) {
-        StringBuilder out = new StringBuilder(DateUtils.getRelativeTimeSpanString(
-                entry.id, now, DateUtils.MINUTE_IN_MILLIS));
+        StringBuilder out = new StringBuilder(now - entry.id < DateUtils.MINUTE_IN_MILLIS
+                ? context.getString(R.string.recording_just_now)
+                : DateUtils.getRelativeTimeSpanString(entry.id, now, DateUtils.MINUTE_IN_MILLIS));
         if (entry.audio != null) {
             out.append(" \u00B7 ").append(DateUtils.formatElapsedTime(entry.durationMs / 1000));
         }
