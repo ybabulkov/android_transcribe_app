@@ -125,6 +125,10 @@ public final class RecordingStore {
         transcriptFile(id).delete();
     }
 
+    public void deleteAll() {
+        for (long id : ids()) delete(id);
+    }
+
     public long audioBytes() {
         long total = 0;
         for (long id : ids()) total += audioFile(id).length();

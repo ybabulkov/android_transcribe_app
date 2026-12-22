@@ -19,6 +19,7 @@ import androidx.core.content.FileProvider;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
+import com.google.android.material.appbar.MaterialToolbar;
 import com.google.android.material.button.MaterialButton;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import com.google.android.material.snackbar.Snackbar;
@@ -81,6 +82,11 @@ public class RecordingsActivity extends AppCompatActivity {
                         startActivity(new Intent(RecordingsActivity.this, ModelsActivity.class));
                     }
                 });
+        MaterialToolbar toolbar = findViewById(R.id.toolbar);
+        toolbar.getMenu().add(R.string.recordings_delete_all).setOnMenuItemClickListener(item -> {
+            confirmDeleteAll();
+            return true;
+        });
         RecyclerView list = findViewById(R.id.recordings_list);
         list.setLayoutManager(new LinearLayoutManager(this));
         list.setItemAnimator(null);
@@ -203,6 +209,20 @@ public class RecordingsActivity extends AppCompatActivity {
                 .setPositiveButton(R.string.recording_delete, (dialog, which) -> {
                     if (playingId == id) stopPlaying();
                     recordings.delete(id);
+                    reload();
+                })
+                .show();
+    }
+
+    private void confirmDeleteAll() {
+        if (busyId != 0 || ids.isEmpty()) return;
+        new MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.recordings_delete_all_title)
+                .setMessage(R.string.recordings_delete_all_body)
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(R.string.recordings_delete_all, (dialog, which) -> {
+                    stopPlaying();
+                    recordings.deleteAll();
                     reload();
                 })
                 .show();

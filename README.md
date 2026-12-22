@@ -50,21 +50,22 @@ Switch speech model or language right on the voice keyboard and the voice popup.
 
   | While recording… | What happens |
   |---|---|
-  | **Tap** a chip | The recording is discarded and the switch happens right away |
+  | **Tap** a chip | The recording goes on and is transcribed with the new model or language |
   | **Long-press** a chip | What you said is transcribed first, then the switch is applied (the chip shows ⏱ and the hint says *Next: …*) |
   | *Auto-record* is on | After a tap-switch the keyboard starts listening again straight away |
 
   The keyboard-switch key works the same way: tap to leave now, long-press to transcribe first and then leave.
 - **Canary needs a language.** Canary models can't auto-detect a language. If one is selected with the language set to *auto*, the mod applies your last explicit choice (Bulgarian by default).
 
-### 2. Transcript history & retry
+### 2. Every recording is kept
 
 Your words don't get lost anymore.
 
-- A 🕘 **history button** on the voice keyboard shows your **last 5 transcripts**. Tap one to insert it at the cursor.
+- **Every recording is kept**, written to storage while you speak, even if you cancel it, it comes back empty or the app is killed. The 🕘 **history button** on the voice keyboard lists them. Tap a row to insert its text.
 - Each transcript is saved **before** it's typed into the text field. If inserting fails (the app lost focus, the field changed), the text is still in the history.
-- **Retry last recording** runs the last recording through transcription again, using the model and language selected *now*. Useful when a model got your words wrong or a transcription failed.
-- **Clear** (tap twice) wipes the history and the saved recording.
+- **Transcribe again** (the arrow on a row) runs that recording again with the model and language chips selected *now*.
+- **Redo in EN / BG**: right after a transcription, one tap runs the same recording in the other language and replaces the text that was typed.
+- The **Recordings** screen in the app lists everything, with play, copy, share, delete and *Delete all*.
 - Both stay in private app storage and are **excluded from cloud backup and device transfer**.
 
 ### 3. No more "Processing…" forever
@@ -87,8 +88,8 @@ The bundled model is **NVIDIA Canary 1B v2 (Q8)** instead of Parakeet TDT 0.6B. 
 | Offline voice input, voice keyboard, live subtitles | ✅ | ✅ |
 | Switch model / language from the keyboard | — | ✅ one tap |
 | Change language without reloading the model | — | ✅ |
-| Transcript history (last 5) | — | ✅ |
-| Retry the last recording | — | ✅ |
+| History of all recordings | — | ✅ |
+| Transcribe any recording again | — | ✅ |
 | Stuck-on-Processing fixes | — | ✅ |
 | Built-in model | Parakeet TDT 0.6B v3 | Canary 1B v2 |
 | Installs alongside the official app | — | ✅ |
@@ -188,7 +189,7 @@ If you have the converted file, open **Manage speech models**, tap **Import mode
 ## 🔒 Privacy
 
 - No internet permission; audio never leaves the device.
-- The mod stores **one** extra audio file, your last keyboard recording (16 kHz mono WAV, about 1.9 MB per minute). It's replaced by each new recording so you can retry it. History and recording live in private app storage, are excluded from backups, and **Clear** deletes both.
+- The mod stores your recordings (16 kHz mono WAV, about 1.9 MB per minute) and their transcripts in private app storage. They are excluded from backups. Above 2 GB (about 18 hours) the oldest audio is deleted; delete anything yourself in **Recordings**.
 
 ---
 
@@ -221,7 +222,7 @@ The Canary GGUF (~1.1 GB) is downloaded from Hugging Face on the first `standard
 │   └── res/                          # layouts, strings (en, de, es, fr, it, pt, ru)
 ├── app/src/test/                     # JVM unit tests
 ├── model_assets/                     # asset pack holding the bundled GGUF
-└── src/                              # Rust core (JNI): engine, sessions, last recording
+└── src/                              # Rust core (JNI): engine, sessions, recordings
 ```
 
 </details>

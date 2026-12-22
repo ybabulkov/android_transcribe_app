@@ -193,6 +193,9 @@
     <string name="recording_copied">Text copied</string>
     <string name="recording_share">Share audio</string>
     <string name="recording_delete">Delete</string>
+    <string name="recordings_delete_all">Delete all</string>
+    <string name="recordings_delete_all_title">Delete all recordings?</string>
+    <string name="recordings_delete_all_body">All saved audio and text is removed from this phone. This cannot be undone.</string>
     <string name="recording_delete_title">Delete this recording?</string>
     <string name="recording_delete_body">The audio and its text are removed from this phone.</string>
     <string name="history_close_desc">Close recordings</string>
