@@ -1,6 +1,6 @@
 use std::sync::Mutex;
 
-use jni::objects::{JClass, JObject};
+use jni::objects::{JClass, JObject, JString};
 use jni::JNIEnv;
 use once_cell::sync::Lazy;
 
@@ -38,13 +38,15 @@ pub unsafe extern "system" fn Java_dev_notune_transcribe_RecognizeActivity_clean
 
 #[no_mangle]
 pub unsafe extern "system" fn Java_dev_notune_transcribe_RecognizeActivity_startRecording(
-    env: JNIEnv,
+    mut env: JNIEnv,
     _class: JClass,
     auto_stop: jni::sys::jboolean,
+    path: JString,
 ) {
+    let path = voice_session::path_from_java(&mut env, &path);
     let mut guard = RECOG_STATE.lock().unwrap();
     if let Some(state) = guard.as_mut() {
-        voice_session::start_recording(env, state, auto_stop != 0);
+        voice_session::start_recording(env, state, auto_stop != 0, path);
     }
 }
 
@@ -55,7 +57,7 @@ pub unsafe extern "system" fn Java_dev_notune_transcribe_RecognizeActivity_stopR
 ) {
     let mut guard = RECOG_STATE.lock().unwrap();
     if let Some(state) = guard.as_mut() {
-        voice_session::stop_recording(env, state, None);
+        voice_session::stop_recording(env, state);
     }
 }
 
@@ -67,5 +69,18 @@ pub unsafe extern "system" fn Java_dev_notune_transcribe_RecognizeActivity_cance
     let mut guard = RECOG_STATE.lock().unwrap();
     if let Some(state) = guard.as_mut() {
         crate::voice_session::cancel_recording(env, state);
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "system" fn Java_dev_notune_transcribe_RecognizeActivity_transcribeRecording(
+    mut env: JNIEnv,
+    _class: JClass,
+    path: JString,
+) {
+    let path = voice_session::path_from_java(&mut env, &path);
+    let mut guard = RECOG_STATE.lock().unwrap();
+    if let (Some(state), Some(path)) = (guard.as_mut(), path) {
+        voice_session::transcribe_saved(env, state, path);
     }
 }

@@ -282,6 +282,16 @@ struct Shared {
     in_flight: Mutex<Option<InFlight>>,
 }
 
+/// Stops a run made for a recording that is still going on, because the model
+/// or language was changed. The worker starts over with the new settings.
+pub(crate) fn settings_changed() {
+    if let Some(abort) = &*CURRENT_JOB.lock().unwrap() {
+        abort.set();
+    }
+}
+
+static CURRENT_JOB: Mutex<Option<AbortFlag>> = Mutex::new(None);
+
 /// Result of a worker: the progress, and the engine and language it is for.
 type Outcome = Option<(Progress, Arc<Mutex<Engine>>, Option<String>)>;
 
@@ -392,8 +402,10 @@ fn follow(
                 abort: abort.clone(),
             });
         }
+        *CURRENT_JOB.lock().unwrap() = Some(abort.clone());
         let samples = audio[window.start..window.end].to_vec();
         let (text, _, ran) = engine::transcribe_abortable(&engine, samples, &abort);
+        *CURRENT_JOB.lock().unwrap() = None;
         shared.in_flight.lock().unwrap().take();
         match text {
             Ok(text) if !abort.is_set() => {

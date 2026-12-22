@@ -40,7 +40,9 @@
                 android:gravity="center_vertical" />
         </HorizontalScrollView>
 
-        <ImageButton
+        <!-- The AppCompat class: the keyboard has no AppCompat inflater to
+             apply app:tint to a plain ImageButton. -->
+        <androidx.appcompat.widget.AppCompatImageButton
             android:id="@+id/btn_manage_models"
             android:layout_width="44dp"
             android:layout_height="44dp"

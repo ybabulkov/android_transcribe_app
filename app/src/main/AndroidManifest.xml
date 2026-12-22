@@ -59,6 +59,23 @@
             android:configChanges="orientation|keyboardHidden|screenSize"
             android:exported="false" />
 
+        <activity
+            android:name=".RecordingsActivity"
+            android:label="@string/recordings_title"
+            android:configChanges="orientation|keyboardHidden|screenSize"
+            android:exported="false" />
+
+        <!-- Shares a recording's audio with another app, only on request. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.files"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+
         <!-- Live Subtitles Activity (for permissions) -->
         <activity
             android:name=".LiveSubtitleActivity"

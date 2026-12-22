@@ -36,6 +36,28 @@
             android:layout_height="24dp"
             android:visibility="gone"/>
 
+        <TextView
+            android:id="@+id/ime_redo"
+            android:layout_width="wrap_content"
+            android:layout_height="32dp"
+            android:layout_marginTop="-13dp"
+            android:layout_marginBottom="-11dp"
+            android:layout_marginEnd="4dp"
+            android:background="@drawable/bg_quick_chip"
+            android:backgroundTint="?attr/colorSecondaryContainer"
+            android:clickable="true"
+            android:drawableStart="@drawable/ic_refresh"
+            android:drawablePadding="4dp"
+            android:drawableTint="?attr/colorOnSecondaryContainer"
+            android:focusable="true"
+            android:gravity="center_vertical"
+            android:paddingStart="8dp"
+            android:paddingEnd="12dp"
+            android:singleLine="true"
+            android:textAppearance="?attr/textAppearanceLabelLarge"
+            android:textColor="?attr/colorOnSecondaryContainer"
+            android:visibility="gone" />
+
         <!-- The button uses the status text's top and bottom gutters. Its
              margins cancel its height so the text still measures the row. -->
         <androidx.appcompat.widget.AppCompatImageView
@@ -55,7 +77,6 @@
     </LinearLayout>
 
     <LinearLayout
-        android:id="@+id/ime_main_area"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="vertical">
@@ -112,7 +133,7 @@
     <include
         layout="@layout/ime_history_panel"
         android:layout_width="match_parent"
-        android:layout_height="200dp"
+        android:layout_height="208dp"
         android:visibility="gone" />
 
     <!-- Bottom key row -->

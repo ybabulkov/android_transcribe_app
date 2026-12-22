@@ -13,13 +13,14 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use jni::objects::{GlobalRef, JClass, JObject};
+use jni::objects::{GlobalRef, JClass, JObject, JString};
 use jni::JNIEnv;
 use once_cell::sync::Lazy;
 
 use crate::endpoint::Endpointer;
 use crate::engine;
-use crate::voice_session::SendStream;
+use crate::recording::RecordingWriter;
+use crate::voice_session::{path_from_java, SendStream};
 
 // --- Endpointing tuning ------------------------------------------------------
 // Speech detection itself lives in `endpoint`. Finalisation always transcribes
@@ -44,7 +45,9 @@ const ERROR_NO_MATCH: i32 = 7;
 /// finaliser. Deliberately does NOT hold the cpal stream, to avoid an Arc cycle
 /// (the stream's callback holds an `Arc<Endpoint>`).
 struct Endpoint {
-    audio_buffer: Mutex<Vec<f32>>,
+    audio_buffer: Arc<Mutex<Vec<f32>>>,
+    /// Saves the audio to disk as it grows; also when the client cancels.
+    writer: Mutex<Option<RecordingWriter>>,
     endpointer: Mutex<Endpointer>,
     last_level_sent: Mutex<Instant>,
     finalized: AtomicBool,
@@ -118,10 +121,12 @@ pub unsafe extern "system" fn Java_dev_notune_transcribe_VoiceRecognitionService
 /// silence-based endpoint monitor.
 #[no_mangle]
 pub unsafe extern "system" fn Java_dev_notune_transcribe_VoiceRecognitionService_startListening(
-    env: JNIEnv,
+    mut env: JNIEnv,
     _class: JClass,
     service: JObject,
+    path: JString,
 ) {
+    let path = path_from_java(&mut env, &path);
     let jvm = match env.get_java_vm() {
         Ok(vm) => Arc::new(vm),
         Err(_) => return,
@@ -140,12 +145,14 @@ pub unsafe extern "system" fn Java_dev_notune_transcribe_VoiceRecognitionService
             old.shared.cancelled.store(true, Ordering::SeqCst);
             old.shared.finalized.store(true, Ordering::SeqCst);
             *old.stream.lock().unwrap() = None;
+            *old.shared.writer.lock().unwrap() = None;
         }
     }
 
     let now = Instant::now();
     let shared = Arc::new(Endpoint {
-        audio_buffer: Mutex::new(Vec::new()),
+        audio_buffer: Default::default(),
+        writer: Mutex::new(None),
         endpointer: Mutex::new(Endpointer::new()),
         last_level_sent: Mutex::new(now),
         finalized: AtomicBool::new(false),
@@ -193,6 +200,11 @@ pub unsafe extern "system" fn Java_dev_notune_transcribe_VoiceRecognitionService
         Ok(s) => {
             s.play().ok();
             *stream_holder.lock().unwrap() = Some(SendStream(s));
+            *shared.writer.lock().unwrap() = path.and_then(|path| {
+                RecordingWriter::start(path, shared.audio_buffer.clone())
+                    .map_err(|e| log::error!("Could not start saving the recording: {e}"))
+                    .ok()
+            });
         }
         Err(e) => {
             log::error!("Failed to open microphone: {}", e);
@@ -237,6 +249,7 @@ pub unsafe extern "system" fn Java_dev_notune_transcribe_VoiceRecognitionService
         session.shared.cancelled.store(true, Ordering::SeqCst);
         session.shared.finalized.store(true, Ordering::SeqCst);
         *session.stream.lock().unwrap() = None;
+        *session.shared.writer.lock().unwrap() = None;
     }
     *guard = None;
 }
@@ -323,6 +336,9 @@ fn finalize(shared: Arc<Endpoint>, stream: Arc<Mutex<Option<SendStream>>>) {
 
     // Stop the microphone (also drops the audio callback's Arc<Endpoint>).
     *stream.lock().unwrap() = None;
+    if let Some(writer) = shared.writer.lock().unwrap().take() {
+        writer.finish();
+    }
 
     let buffer = shared.audio_buffer.lock().unwrap().clone();
     let speech = shared.endpointer.lock().unwrap().speech_started();

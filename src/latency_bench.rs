@@ -32,7 +32,7 @@ fn clips() -> Vec<(String, Vec<f32>)> {
         .into_iter()
         .map(|p| (p.file_stem().unwrap().to_string_lossy().into_owned(), p))
         .filter(|(name, _)| filter.split(',').any(|f| name.contains(f)))
-        .map(|(name, p)| (name, crate::last_recording::load(&p).unwrap()))
+        .map(|(name, p)| (name, crate::recording::load(&p).unwrap()))
         .collect()
 }
 

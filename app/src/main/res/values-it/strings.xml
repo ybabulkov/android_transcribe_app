@@ -129,7 +129,6 @@
     <string name="voice_need_mic">Serve il permesso del microfono.\nConcedilo nell\'app.</string>
     <string name="ime_tap_to_record">Tocca per registrare</string>
     <string name="ime_tap_to_stop">Tocca per fermare</string>
-    <string name="ime_recording_discarded">Registrazione scartata</string>
     <string name="ime_listening">In ascolto…</string>
     <string name="ime_need_mic">Nessun permesso del microfono</string>
     <string name="ime_need_mic_hint">Apri l\'app per concederlo</string>
@@ -158,9 +157,6 @@
     <string name="subs_capture_denied">La cattura dello schermo è stata negata</string>
 
     <string name="history_button_desc">Cronologia delle trascrizioni</string>
-    <string name="history_retry">Riprova l’ultima registrazione</string>
-    <string name="history_clear">Cancella</string>
-    <string name="history_clear_confirm">Tocca ancora per cancellare</string>
     <string name="history_close_desc">Chiudi la cronologia</string>
     <string name="history_empty">Nessuna trascrizione</string>
     <string name="history_no_field">Tocca prima un campo di testo</string>

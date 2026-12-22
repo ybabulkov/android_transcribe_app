@@ -17,16 +17,14 @@ import java.util.List;
 
 /**
  * Drives the quick model / language chip bar ({@code quick_switch_bar.xml}) on
- * the voice keyboard and the voice popup. One tap on a chip selects a model or
- * a language. While a recording or its transcription is running (the host's
- * {@link Host#shouldDeferSwitch()}):
+ * the voice keyboard, the voice popup and the recordings screen. One tap on a
+ * chip selects a model or a language:
  * <ul>
- * <li>a tap discards the recording ({@link Host#discardRecordingForSwitch()})
- *     and switches right away, so a wrong-language take never has to be
- *     transcribed first;</li>
- * <li>a long press (or a tap while only transcribing, which can't be aborted)
- *     queues the switch in the host-owned {@link PendingSwitchState}, and
- *     {@link #flushPending()} applies it once the utterance is done.</li>
+ * <li>while recording, the recording goes on and is transcribed with the new
+ *     selection; a long press instead queues the switch for the next one;</li>
+ * <li>while transcribing, which can't be aborted, the switch is queued in the
+ *     host-owned {@link PendingSwitchState}, and {@link #flushPending()} applies
+ *     it once the utterance is done.</li>
  * </ul>
  *
  * All views and colors come from the bar's own themed context (the IME and the
@@ -35,27 +33,19 @@ import java.util.List;
  */
 public final class QuickSwitchBarHelper {
 
-    /** What the bar needs from the keyboard service or popup activity. */
+    /** What the bar needs from the screen it is on. */
     public interface Host {
-        /** True while recording or transcribing: taps are queued, not applied. */
-        boolean shouldDeferSwitch();
+        boolean isRecording();
 
-        /**
-         * A chip was tapped while recording: drop the audio without
-         * transcribing it. Returns true if the recording was discarded and the
-         * switch can be applied now, false if it must be queued (e.g. the audio
-         * is already being transcribed).
-         */
-        boolean discardRecordingForSwitch();
+        boolean isTranscribing();
 
         /** The selection on disk changed (or a queued switch was resolved); reload the engine if needed. */
         void onSelectionApplied(boolean modelChanged, boolean langChanged);
 
         /**
-         * A chip tap changed the model or language right away (not a switch
-         * queued by a long press and applied after the transcription). Called
-         * after {@link #onSelectionApplied}; the keyboard uses it to start
-         * listening in the new language.
+         * A chip tap changed the model or language right away while nothing
+         * was running. Called after {@link #onSelectionApplied}; the keyboard
+         * uses it to start listening in the new language.
          */
         void onSwitchTapped();
 
@@ -121,7 +111,7 @@ public final class QuickSwitchBarHelper {
      */
     public void refresh() {
         String activeModel;
-        if (!host.shouldDeferSwitch()) {
+        if (!host.isRecording() && !host.isTranscribing()) {
             activeModel = ModelStore.ensureValidSelection(themedContext);
             ModelStore.ensureValidLanguageForModel(themedContext, activeModel);
         } else {
@@ -224,71 +214,73 @@ public final class QuickSwitchBarHelper {
     // --- Taps ---------------------------------------------------------------
 
     /**
-     * {@code keepRecording}: long press. During a session it queues the switch
-     * (the recording is transcribed first); otherwise it acts like a tap.
-     * Always returns true so a long press is consumed.
+     * {@code forNext}: long press; while recording it leaves the current take
+     * alone. Always returns true so a long press is consumed.
      */
-    private boolean onModelTapped(String key, boolean keepRecording) {
-        String activeModel = ModelStore.activeModel(themedContext);
-        String activeLang = ModelStore.activeLanguage(themedContext);
-        if (host.shouldDeferSwitch()) {
-            pendingState.queueModel(key, activeModel, activeLang,
+    private boolean onModelTapped(String key, boolean forNext) {
+        ModelStore.rememberBulgarianModel(themedContext, key);
+        if (mustQueue(forNext)) {
+            pendingState.queueModel(key, ModelStore.activeModel(themedContext),
+                    ModelStore.activeLanguage(themedContext),
                     ModelStore.lastExplicitLanguage(themedContext));
-            afterQueued(keepRecording);
-            return true;
-        }
-        pendingState.clear();
-        boolean modelChanged = !key.equals(activeModel);
-        if (modelChanged) ModelStore.setActiveModel(themedContext, key);
-        String langAfter = ModelStore.ensureValidLanguageForModel(themedContext, key);
-        boolean langChanged = !langAfter.equals(activeLang);
-        refresh();
-        host.onPendingChanged();
-        if (modelChanged || langChanged) {
-            host.onSelectionApplied(modelChanged, langChanged);
-            host.onSwitchTapped();
+            refresh();
+            host.onPendingChanged();
+        } else {
+            select(key, null, true);
         }
         return true;
     }
 
     /** See {@link #onModelTapped(String, boolean)}. */
-    private boolean onLanguageTapped(String tag, boolean keepRecording) {
+    private boolean onLanguageTapped(String tag, boolean forNext) {
         String activeModel = ModelStore.activeModel(themedContext);
-        String activeLang = ModelStore.activeLanguage(themedContext);
-        if (host.shouldDeferSwitch()) {
-            pendingState.queueLanguage(tag, activeModel, activeLang);
-            afterQueued(keepRecording);
-            return true;
+        if (ModelStore.isOnnxModel(activeModel)) {
+            ModelStore.rememberBulgarianModel(themedContext, activeModel);
         }
-        pendingState.clear();
-        boolean langChanged = !tag.equals(activeLang);
-        if (langChanged) ModelStore.setActiveLanguage(themedContext, tag);
-        refresh();
-        host.onPendingChanged();
-        if (langChanged) {
-            host.onSelectionApplied(false, true);
-            host.onSwitchTapped();
+        String model = ModelStore.modelForLanguage(themedContext, tag);
+        if (mustQueue(forNext)) {
+            String activeLang = ModelStore.activeLanguage(themedContext);
+            pendingState.queueLanguage(tag, activeModel, activeLang);
+            pendingState.queueModel(model, activeModel, activeLang,
+                    ModelStore.lastExplicitLanguage(themedContext));
+            refresh();
+            host.onPendingChanged();
+        } else {
+            select(model, tag, true);
         }
         return true;
     }
 
-    /**
-     * A chip changed the queued switch during a session. On a plain tap that
-     * leaves a real switch queued, discard the recording and apply it now
-     * (merged with anything queued earlier). Tapping the chip already in
-     * effect only cancels the queue and never throws away the dictation.
-     */
-    private void afterQueued(boolean keepRecording) {
-        if (!keepRecording && pendingState.hasPending() && host.discardRecordingForSwitch()) {
-            // The host may already have flushed the queue while ending the
-            // session; then this is a no-op.
-            if (!flushPending()) refresh();
-            host.onPendingChanged();
-            host.onSwitchTapped();
-            return;
+    private boolean mustQueue(boolean forNext) {
+        return host.isTranscribing() || (host.isRecording() && forNext);
+    }
+
+    /** Selects a language (and a model that knows it) without counting as a chip tap. */
+    public void selectLanguage(String tag) {
+        String activeModel = ModelStore.activeModel(themedContext);
+        if (ModelStore.isOnnxModel(activeModel)) {
+            ModelStore.rememberBulgarianModel(themedContext, activeModel);
         }
+        select(ModelStore.modelForLanguage(themedContext, tag), tag, false);
+    }
+
+    private void select(String model, String language, boolean tapped) {
+        String modelBefore = ModelStore.activeModel(themedContext);
+        String langBefore = ModelStore.activeLanguage(themedContext);
+        pendingState.clear();
+        boolean modelChanged = !model.equals(modelBefore);
+        if (modelChanged) ModelStore.setActiveModel(themedContext, model);
+        if (language != null && !language.equals(langBefore)) {
+            ModelStore.setActiveLanguage(themedContext, language);
+        }
+        boolean langChanged = !ModelStore.ensureValidLanguageForModel(themedContext, model)
+                .equals(langBefore);
         refresh();
         host.onPendingChanged();
+        if (modelChanged || langChanged) {
+            host.onSelectionApplied(modelChanged, langChanged);
+            if (tapped && !host.isRecording()) host.onSwitchTapped();
+        }
     }
 
     /**

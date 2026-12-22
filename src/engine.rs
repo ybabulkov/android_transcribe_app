@@ -565,6 +565,7 @@ pub fn reset_if_stale() {
     if let Some((dir, loaded)) = loaded_snapshot {
         let current = EngineConfig::read(&dir);
         if current != loaded {
+            crate::live::settings_changed();
             if !loaded.needs_full_reload(&current) {
                 if let Some(eng_arc) = get_engine() {
                     let mut guard = eng_arc.lock().unwrap_or_else(|p| p.into_inner());

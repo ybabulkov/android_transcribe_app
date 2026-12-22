@@ -129,7 +129,6 @@
     <string name="voice_need_mic">Нужно разрешение на микрофон.\nВыдайте его в приложении.</string>
     <string name="ime_tap_to_record">Нажмите для записи</string>
     <string name="ime_tap_to_stop">Нажмите, чтобы остановить</string>
-    <string name="ime_recording_discarded">Запись отменена</string>
     <string name="ime_listening">Слушаю…</string>
     <string name="ime_need_mic">Нет разрешения на микрофон</string>
     <string name="ime_need_mic_hint">Откройте приложение, чтобы выдать его</string>
@@ -158,9 +157,6 @@
     <string name="subs_capture_denied">Запись экрана запрещена</string>
 
     <string name="history_button_desc">История расшифровок</string>
-    <string name="history_retry">Повторить последнюю запись</string>
-    <string name="history_clear">Очистить</string>
-    <string name="history_clear_confirm">Нажмите ещё раз для очистки</string>
     <string name="history_close_desc">Закрыть историю</string>
     <string name="history_empty">Расшифровок пока нет</string>
     <string name="history_no_field">Сначала нажмите на текстовое поле</string>
