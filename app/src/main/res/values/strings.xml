@@ -184,7 +184,7 @@
     <string name="recording_just_now">Just now</string>
     <string name="recordings_title">Recordings</string>
     <string name="recordings_desc">Your latest dictations are saved on this phone, so you can transcribe them again in another language or model.</string>
-    <string name="recordings_info">Pick a model and language, then transcribe a recording again. The last %1$d are kept.</string>
+    <string name="recordings_info">Pick a model and language, then transcribe a recording again. Recordings kept: %1$d.</string>
     <string name="btn_recordings">Open recordings</string>
     <string name="recording_play">Play</string>
     <string name="recording_stop">Stop</string>
@@ -193,6 +193,20 @@
     <string name="recording_copied">Text copied</string>
     <string name="recording_share">Share audio</string>
     <string name="recording_delete">Delete</string>
+    <string name="recordings_limit_change">Change</string>
+    <string name="recordings_limit_title">Recordings to keep</string>
+    <string name="recordings_limit_hint">Number of recordings</string>
+    <string name="recordings_limit_help">From 1 to 999. One minute takes about 2 MB.</string>
+    <string name="recordings_limit_save">Save</string>
+    <string name="recordings_limit_failed">Could not save the number</string>
+    <plurals name="recordings_limit_delete_title">
+        <item quantity="one">Delete the oldest recording?</item>
+        <item quantity="other">Delete the %1$d oldest recordings?</item>
+    </plurals>
+    <plurals name="recordings_limit_delete_body">
+        <item quantity="one">Only the latest recording stays, with its text. This cannot be undone.</item>
+        <item quantity="other">Only the latest %1$d recordings stay, with their text. This cannot be undone.</item>
+    </plurals>
     <string name="recordings_delete_all">Delete all</string>
     <string name="recordings_delete_all_title">Delete all recordings?</string>
     <string name="recordings_delete_all_body">All saved audio and text is removed from this phone. This cannot be undone.</string>

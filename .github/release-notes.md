@@ -1,16 +1,24 @@
-First release of **Offline Voice Input (Mod)**, a fork of [notune/android_transcribe_app](https://github.com/notune/android_transcribe_app) v0.2.3.
+**Your recordings are kept**
+- The last 20 recordings are saved while you speak, even if you cancel, nothing is recognized or the app is killed. Choose your own number (1 to 999) in **Recordings → Change**.
+- Transcribe any saved recording again with another model or language, from the keyboard's history or the new **Recordings** screen. Play, copy, share or delete them there.
+- **Redo in EN / BG**: when a dictation came out in the wrong language, one tap replaces the text.
 
-**New**
-- One-tap model and language (BG/EN) chips on the voice keyboard and the voice popup. Language switches don't reload the model.
-- Transcript history: the last 5 transcripts, tap to insert. Retry the last recording with the current model and language. Two-tap Clear.
-- Canary 1B v2 (Q8) is the built-in model.
-- Installs next to the official app (`dev.notune.transcribe.mod`).
+**Recording goes on in the background**
+- Hide the keyboard, switch apps or turn the screen off, and recording continues until you press Stop, in the keyboard or in the notification. You can turn this off in the settings.
+
+**Faster**
+- Speech is transcribed while you are still talking, so much less is left to do after you press Stop.
+- Two models can stay loaded, so switching back is quick.
+
+**New model type**
+- The voice keyboard and popup can use the bgmasr Bulgarian model (ONNX), a **BG+** chip. It is not included; import the file under **Models**. Only in the APK with the built-in model.
 
 **Fixed**
-- Keyboard could stay stuck on "Processing" after certain errors.
-- Worker or model-load crashes now report an error instead of hanging.
-- Long-press "transcribe, then switch keyboard" no longer leaves before the text arrives.
+- The microphone is always released when the voice popup or keyboard closes.
+- Messages from an older recording no longer disturb a newer one.
 
 **Downloads**
-- `offline_voice_input_mod_v0.2.3-mod.1.apk`: with Canary 1B v2 (~1.1 GB).
-- `offline_voice_input_mod_v0.2.3-mod.1_no_model.apk`: no bundled model; import one on first start.
+- `offline_voice_input_mod_v0.2.4-mod.6.apk`: with Canary 1B v2 (~1.1 GB).
+- `offline_voice_input_mod_v0.2.4-mod.6_no_model.apk`: no bundled model; import one on first start.
+
+Updates v0.2.3-mod.1 in place. A copy you built yourself is signed with a different key: uninstall it first, which deletes its recordings and models.

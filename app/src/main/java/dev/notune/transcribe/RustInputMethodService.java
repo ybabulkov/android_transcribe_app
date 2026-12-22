@@ -23,6 +23,7 @@ import android.content.res.ColorStateList;
 import android.view.ContextThemeWrapper;
 import java.io.File;
 import java.io.IOException;
+import java.util.List;
 
 import com.google.android.material.color.DynamicColors;
 import com.google.android.material.color.MaterialColors;
@@ -30,6 +31,8 @@ import com.google.android.material.color.MaterialColors;
 public class RustInputMethodService extends InputMethodService {
     
     private static final String TAG = "OfflineVoiceInput";
+    /** The panel builds every row at once; the Recordings screen lists them all. */
+    private static final int HISTORY_ROWS = 20;
 
     static {
         try {
@@ -718,7 +721,8 @@ public class RustInputMethodService extends InputMethodService {
     private void refreshHistoryPanel() {
         historyList.removeAllViews();
         long now = System.currentTimeMillis();
-        for (long id : recordings.ids()) {
+        List<Long> ids = recordings.ids();
+        for (long id : ids.subList(0, Math.min(ids.size(), HISTORY_ROWS))) {
             addHistoryRow(recordings.load(id), now);
         }
         historyEmpty.setVisibility(historyList.getChildCount() == 0 ? View.VISIBLE : View.GONE);

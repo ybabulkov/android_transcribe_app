@@ -5,14 +5,21 @@ import android.content.ClipboardManager;
 import android.content.Intent;
 import android.media.MediaPlayer;
 import android.os.Bundle;
+import android.text.Editable;
+import android.text.SpannableStringBuilder;
+import android.text.Spanned;
+import android.text.TextWatcher;
+import android.text.style.ForegroundColorSpan;
 import android.util.Log;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.EditText;
 import android.widget.ImageButton;
 import android.widget.TextView;
 
 import androidx.annotation.NonNull;
+import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.content.FileProvider;
 import androidx.recyclerview.widget.LinearLayoutManager;
@@ -20,6 +27,9 @@ import androidx.recyclerview.widget.RecyclerView;
 
 import com.google.android.material.appbar.MaterialToolbar;
 import com.google.android.material.button.MaterialButton;
+import com.google.android.material.chip.Chip;
+import com.google.android.material.chip.ChipGroup;
+import com.google.android.material.color.MaterialColors;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import com.google.android.material.snackbar.Snackbar;
 
@@ -86,6 +96,7 @@ public class RecordingsActivity extends AppCompatActivity {
             confirmDeleteAll();
             return true;
         });
+        findViewById(R.id.recordings_info).setOnClickListener(v -> pickLimit());
         RecyclerView list = findViewById(R.id.recordings_list);
         list.setLayoutManager(new LinearLayoutManager(this));
         list.setItemAnimator(null);
@@ -108,8 +119,13 @@ public class RecordingsActivity extends AppCompatActivity {
     private void reload() {
         ids.clear();
         ids.addAll(recordings.ids());
-        ((TextView) findViewById(R.id.recordings_info)).setText(
-                getString(R.string.recordings_info, RecordingStore.MAX_TAKES));
+        TextView info = findViewById(R.id.recordings_info);
+        SpannableStringBuilder text = new SpannableStringBuilder(
+                getString(R.string.recordings_info, recordings.limit())).append(' ');
+        text.append(getString(R.string.recordings_limit_change), new ForegroundColorSpan(
+                MaterialColors.getColor(info, androidx.appcompat.R.attr.colorPrimary)),
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        info.setText(text);
         findViewById(R.id.recordings_empty).setVisibility(ids.isEmpty() ? View.VISIBLE : View.GONE);
         adapter.notifyDataSetChanged();
     }
@@ -224,6 +240,74 @@ public class RecordingsActivity extends AppCompatActivity {
                     reload();
                 })
                 .show();
+    }
+
+    private void pickLimit() {
+        View content = getLayoutInflater().inflate(R.layout.dialog_recordings_limit, null);
+        EditText input = content.findViewById(R.id.limit_input);
+        AlertDialog dialog = new MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.recordings_limit_title)
+                .setView(content)
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(R.string.recordings_limit_save,
+                        (d, which) -> confirmLimit(parseLimit(input.getText())))
+                .show();
+        input.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+
+            @Override
+            public void onTextChanged(CharSequence s, int start, int before, int count) {}
+
+            @Override
+            public void afterTextChanged(Editable s) {
+                dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(parseLimit(s) > 0);
+            }
+        });
+        input.setText(String.valueOf(recordings.limit()));
+        // The voice keyboard has no digits, so common numbers can be tapped.
+        ChipGroup choices = content.findViewById(R.id.limit_choices);
+        for (int limit : new int[] {10, 20, 50, 100, 200}) {
+            Chip chip = new Chip(this);
+            chip.setText(String.valueOf(limit));
+            chip.setOnClickListener(v -> {
+                input.setText(chip.getText());
+                input.setSelection(input.length());
+            });
+            choices.addView(chip);
+        }
+    }
+
+    /** 0 = not a usable number. The field only takes three digits. */
+    private static int parseLimit(CharSequence text) {
+        return text.length() == 0 ? 0 : Integer.parseInt(text.toString());
+    }
+
+    private void confirmLimit(int limit) {
+        int dropped = recordings.countBeyond(limit);
+        if (dropped == 0) {
+            setLimit(limit);
+            return;
+        }
+        new MaterialAlertDialogBuilder(this)
+                .setTitle(getResources().getQuantityString(
+                        R.plurals.recordings_limit_delete_title, dropped, dropped))
+                .setMessage(getResources().getQuantityString(
+                        R.plurals.recordings_limit_delete_body, limit, limit))
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(R.string.recording_delete, (dialog, which) -> setLimit(limit))
+                .show();
+    }
+
+    private void setLimit(int limit) {
+        stopPlaying();
+        try {
+            recordings.setLimit(limit);
+        } catch (IOException e) {
+            Log.w(TAG, "Could not save the number of recordings to keep", e);
+            snackbar(getString(R.string.recordings_limit_failed));
+        }
+        reload();
     }
 
     private void snackbar(String message) {

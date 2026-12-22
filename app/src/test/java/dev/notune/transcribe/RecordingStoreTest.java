@@ -66,21 +66,46 @@ public class RecordingStoreTest {
     }
 
     @Test
-    public void onlyTheLatestEightTakesAreKept() throws Exception {
-        for (long id = 1; id <= 9; id++) writeAudio(id, 1000);
+    public void onlyTheLatestTwentyTakesAreKept() throws Exception {
+        for (long id = 1; id <= 21; id++) writeAudio(id, 1000);
         store.saveTranscript(1, "oldest", "", "");
-        assertEquals(Arrays.asList(9L, 8L, 7L, 6L, 5L, 4L, 3L, 2L), store.ids());
+        assertEquals(20, store.ids().size());
         assertFalse(store.audioFile(1).exists());
         assertNull(store.load(1).text);
 
-        writeAudio(store.newRecording(10), 1000);
-        assertEquals(10L, (long) store.ids().get(0));
-        assertEquals(8, store.ids().size());
-        store.newRecording(11);
+        writeAudio(store.newRecording(22), 1000);
+        assertEquals(22L, (long) store.ids().get(0));
+        assertEquals(20, store.ids().size());
+        store.newRecording(23);
         assertFalse(store.audioFile(2).exists());
         assertTrue(store.audioFile(3).exists());
         store.deleteAll();
         assertEquals(Collections.emptyList(), store.ids());
+    }
+
+    @Test
+    public void theUserPicksHowManyTakesAreKept() throws Exception {
+        RecordingStore openedBefore = new RecordingStore(folder.getRoot());
+        store.setLimit(30);
+        for (long id = 1; id <= 30; id++) writeAudio(id, 1000);
+        openedBefore.newRecording(31);
+        assertEquals(30, openedBefore.ids().size());
+
+        assertEquals(0, store.countBeyond(30));
+        assertEquals(28, store.countBeyond(2));
+        store.setLimit(2);
+        assertEquals(Arrays.asList(30L, 29L), store.ids());
+        assertFalse(store.audioFile(28).exists());
+        store.setLimit(50);
+        assertEquals(50, new RecordingStore(folder.getRoot()).limit());
+    }
+
+    @Test
+    public void aDamagedLimitDeletesNothing() throws Exception {
+        for (long id = 1; id <= 25; id++) writeAudio(id, 1000);
+        Files.write(new File(folder.getRoot(), "recordings_to_keep").toPath(), new byte[0]);
+        store.newRecording(26);
+        assertEquals(25, store.ids().size());
     }
 
     @Test

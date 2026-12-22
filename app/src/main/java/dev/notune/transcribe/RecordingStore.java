@@ -6,6 +6,7 @@ import java.io.Reader;
 import java.io.Writer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -21,8 +22,9 @@ import java.util.TreeSet;
  * Pure Java: no Android dependencies.
  */
 public final class RecordingStore {
-    /** Older takes are deleted, audio and transcript. */
-    static final int MAX_TAKES = 8;
+    /** How many takes are kept unless the user picks another number. */
+    static final int DEFAULT_LIMIT = 20;
+    static final int MAX_LIMIT = 999;
     private static final long WAV_HEADER_BYTES = 44;
     private static final long WAV_BYTES_PER_MS = 32;
     private static final String AUDIO = ".wav";
@@ -54,10 +56,39 @@ public final class RecordingStore {
 
     private final File filesDir;
     private final File dir;
+    private final File limitFile;
 
     public RecordingStore(File filesDir) {
         this.filesDir = filesDir;
+        this.limitFile = new File(filesDir, "recordings_to_keep");
         this.dir = new File(filesDir, "recordings");
+    }
+
+    /** How many takes are kept; older ones are deleted, audio and transcript. */
+    public int limit() {
+        try {
+            int limit = Integer.parseInt(new String(Files.readAllBytes(limitFile.toPath()),
+                    StandardCharsets.UTF_8).trim());
+            return Math.max(1, Math.min(limit, MAX_LIMIT));
+        } catch (NoSuchFileException e) {
+            return DEFAULT_LIMIT;
+        } catch (IOException | NumberFormatException e) {
+            // The user picked a number we can't read: don't delete takes they may want.
+            return MAX_LIMIT;
+        }
+    }
+
+    /** Deletes the takes beyond the new limit, see {@link #countBeyond}. */
+    public void setLimit(int limit) throws IOException {
+        File temp = new File(filesDir, limitFile.getName() + ".tmp");
+        Files.write(temp.toPath(), String.valueOf(limit).getBytes(StandardCharsets.UTF_8));
+        Files.move(temp.toPath(), limitFile.toPath(), StandardCopyOption.REPLACE_EXISTING);
+        dropOldTakes();
+    }
+
+    /** How many of the saved takes a limit would delete. */
+    public int countBeyond(int limit) {
+        return Math.max(0, allIds().size() - limit);
     }
 
     /** Returns the id for a take starting now. */
@@ -79,7 +110,7 @@ public final class RecordingStore {
     /** Ids of the kept takes, newest first. */
     public List<Long> ids() {
         List<Long> ids = allIds();
-        return ids.subList(0, Math.min(ids.size(), MAX_TAKES));
+        return ids.subList(0, Math.min(ids.size(), limit()));
     }
 
     private List<Long> allIds() {
@@ -137,7 +168,7 @@ public final class RecordingStore {
 
     private void dropOldTakes() {
         List<Long> ids = allIds();
-        for (long id : ids.subList(Math.min(ids.size(), MAX_TAKES), ids.size())) delete(id);
+        for (long id : ids.subList(Math.min(ids.size(), limit()), ids.size())) delete(id);
     }
 
     /** Takes over the single "last recording" and the texts older versions kept. */
