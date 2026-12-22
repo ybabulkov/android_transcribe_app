@@ -57,7 +57,7 @@ public class RecordingService extends Service {
             context.getSystemService(NotificationManager.class).cancel(RESULT_NOTIFICATION_ID);
         }
         if (instance != null && instance.inForeground) {
-            instance.goForeground();
+            instance.updateNotification();
             return;
         }
         try {
@@ -73,7 +73,7 @@ public class RecordingService extends Service {
     static void processing() {
         if (phase != Phase.RECORDING) return;
         phase = Phase.PROCESSING;
-        if (instance != null && instance.inForeground) instance.goForeground();
+        if (instance != null && instance.inForeground) instance.updateNotification();
     }
 
     static void end() {
@@ -148,12 +148,17 @@ public class RecordingService extends Service {
         } catch (RuntimeException e) {
             // The keyboard's window may not count as visible yet when the
             // recording starts by itself as the keyboard opens.
-            if (inForeground || ++attempts >= MAX_ATTEMPTS) {
+            if (++attempts >= MAX_ATTEMPTS) {
                 Log.w(TAG, "No recording in the background", e);
             } else {
                 handler.postDelayed(this::goForeground, RETRY_DELAY);
             }
         }
+    }
+
+    /** Not startForeground() again: Android would re-check the right to the microphone. */
+    private void updateNotification() {
+        getSystemService(NotificationManager.class).notify(NOTIFICATION_ID, notification());
     }
 
     private void finish() {
