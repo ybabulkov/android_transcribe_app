@@ -10,7 +10,6 @@ import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.ProgressBar;
-import android.widget.Toast;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
@@ -215,11 +214,7 @@ public class RustInputMethodService extends InputMethodService {
 
     /** Ends the recording without transcribing it. */
     static void discardFromNotification() {
-        if (current == null) return;
-        Context app = current.getApplicationContext();
-        if (current.discardCapture()) {
-            Toast.makeText(app, R.string.ime_recording_kept, Toast.LENGTH_SHORT).show();
-        }
+        if (current != null) current.discardCapture();
     }
 
     static void discardPendingText() {
@@ -631,8 +626,6 @@ public class RustInputMethodService extends InputMethodService {
         if (inputView != null) {
             inputView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
         }
-        Toast.makeText(getApplicationContext(), R.string.ime_recording_stopped,
-                Toast.LENGTH_SHORT).show();
         updateRecordButtonUI(false);
         updateUiState();
         if (quickSwitchBar != null) quickSwitchBar.flushPending();
