@@ -36,6 +36,9 @@
     <string name="setting_record_background">Record in background</string>
     <string name="setting_record_background_desc">Keep recording until you press stop, also in other apps, with another keyboard or with the screen off. A recording that started by itself stops if you hide the keyboard before saying anything</string>
 
+    <string name="setting_recording_banner">Always show a recording banner</string>
+    <string name="setting_recording_banner_desc">While a recording goes on in the background, a bar with Done and Discard stays on top of other apps. Drag it up or down to move it. When this is off, only the notification has these buttons</string>
+
     <string name="setting_auto_stop">Auto-stop after silence</string>
     <string name="setting_auto_stop_desc">End the voice input popup automatically ~2 seconds after you stop speaking</string>
 
@@ -218,6 +221,9 @@
     <string name="history_no_field">Tap a text field first</string>
     <string name="recording_channel">Recording</string>
     <string name="recording_active">Recording</string>
-    <string name="recording_active_desc">Listening until you press Stop</string>
+    <string name="recording_active_desc">Listening until you press Done</string>
+    <string name="recording_active_time">Recording %1$s</string>
+    <string name="recording_done">Done</string>
+    <string name="recording_discard">Discard</string>
     <string name="recording_text_ready">Your text is ready</string>
 </resources>

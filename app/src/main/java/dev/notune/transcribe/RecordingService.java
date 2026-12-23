@@ -24,7 +24,8 @@ import android.util.Log;
  * foreground service of the microphone type, which has to start while the
  * keyboard is still visible. The recording itself stays with
  * {@link RustInputMethodService}; this service shows the notification with
- * the Stop button and keeps the phone from sleeping.
+ * the Done and Discard buttons and keeps the phone from sleeping. The optional
+ * {@link RecordingBanner} offers the same buttons on top of other apps.
  */
 public class RecordingService extends Service {
     private static final String TAG = "RecordingService";
@@ -32,6 +33,7 @@ public class RecordingService extends Service {
     private static final int NOTIFICATION_ID = 2;
     private static final int RESULT_NOTIFICATION_ID = 3;
     private static final String ACTION_STOP = "dev.notune.transcribe.STOP_RECORDING";
+    private static final String ACTION_DISCARD = "dev.notune.transcribe.DISCARD_RECORDING";
     private static final String ACTION_COPY = "dev.notune.transcribe.COPY_TEXT";
     private static final String EXTRA_TEXT = "text";
     private static final int FAST_ATTEMPTS = 30;
@@ -46,6 +48,7 @@ public class RecordingService extends Service {
     private static RecordingService instance;
     private static final Handler handler = new Handler(Looper.getMainLooper());
     private static int attempts;
+    private static boolean keyboardVisible;
 
     private PowerManager.WakeLock wakeLock;
     private boolean inForeground;
@@ -62,6 +65,7 @@ public class RecordingService extends Service {
             return;
         }
         attempts = 0;
+        updateBanner(context);
         request(context.getApplicationContext());
     }
 
@@ -86,15 +90,31 @@ public class RecordingService extends Service {
                 ++attempts <= FAST_ATTEMPTS ? FAST_RETRY_DELAY : SLOW_RETRY_DELAY);
     }
 
+    /** The banner is only needed while the keyboard, which shows the recording itself, is away. */
+    static void keyboardVisible(Context context, boolean visible) {
+        keyboardVisible = visible;
+        updateBanner(context);
+    }
+
+    private static void updateBanner(Context context) {
+        if (phase == Phase.RECORDING && !keyboardVisible && RecordingBanner.isEnabled(context)) {
+            RecordingBanner.show(context.getApplicationContext(), startedAt);
+        } else {
+            RecordingBanner.hide();
+        }
+    }
+
     /** The recording has ended; its text is still being worked on. */
     static void processing() {
         if (phase != Phase.RECORDING) return;
         phase = Phase.PROCESSING;
+        RecordingBanner.hide();
         if (instance != null && instance.inForeground) instance.updateNotification();
     }
 
     static void end() {
         phase = Phase.IDLE;
+        RecordingBanner.hide();
         handler.removeCallbacksAndMessages(null);
         if (instance != null) instance.finish();
     }
@@ -139,6 +159,8 @@ public class RecordingService extends Service {
         String action = intent == null ? null : intent.getAction();
         if (ACTION_STOP.equals(action)) {
             RustInputMethodService.stopFromNotification();
+        } else if (ACTION_DISCARD.equals(action)) {
+            RustInputMethodService.discardFromNotification();
         } else if (ACTION_COPY.equals(action)) {
             copy(intent.getStringExtra(EXTRA_TEXT));
         }
@@ -189,19 +211,25 @@ public class RecordingService extends Service {
                 .setOnlyAlertOnce(true)
                 .setOngoing(true);
         if (recording) {
-            PendingIntent stop = PendingIntent.getService(this, 0,
-                    new Intent(this, RecordingService.class).setAction(ACTION_STOP),
-                    PendingIntent.FLAG_IMMUTABLE);
             builder.setContentText(getString(R.string.recording_active_desc))
                     .setWhen(startedAt)
                     .setShowWhen(true)
                     .setUsesChronometer(true)
-                    .addAction(action(this, R.drawable.ic_stop, R.string.subs_stop, stop));
+                    .addAction(action(this, R.drawable.ic_stop, R.string.recording_done,
+                            command(ACTION_STOP)))
+                    .addAction(action(this, R.drawable.ic_close, R.string.recording_discard,
+                            command(ACTION_DISCARD)));
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE);
         }
         return builder.build();
+    }
+
+    private PendingIntent command(String action) {
+        return PendingIntent.getService(this, 0,
+                new Intent(this, RecordingService.class).setAction(action),
+                PendingIntent.FLAG_IMMUTABLE);
     }
 
     private void copy(String text) {

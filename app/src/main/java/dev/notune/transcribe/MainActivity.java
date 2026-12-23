@@ -4,6 +4,7 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.content.res.ColorStateList;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
@@ -116,6 +117,7 @@ public class MainActivity extends AppCompatActivity {
         bindMarkerSwitch(R.id.switch_pause_audio, "pause_audio", false);
         // Record-in-background defaults to ON; its marker file is the opt-out.
         bindMarkerSwitch(R.id.switch_record_background, "stop_on_hide", true);
+        bindMarkerSwitch(R.id.switch_recording_banner, RecordingBanner.ENABLED_FILE, false);
         bindMarkerSwitch(R.id.switch_auto_stop, "auto_stop", false);
 
         // Live subtitle line limit: 2 (default), 4, or 0 = unlimited.
@@ -171,6 +173,7 @@ public class MainActivity extends AppCompatActivity {
         // Re-check on return from the keyboard chooser, settings, or a test run.
         updateVoiceInputStatus();
         updateModelState();
+        updateBannerSwitch();
         // (Re)load the engine: on first start, and after models were added or
         // removed. Reports "Ready" right away if it is already loaded.
         initNative(this);
@@ -342,6 +345,22 @@ public class MainActivity extends AppCompatActivity {
         });
     }
 
+    /** The banner needs the permission to draw over other apps; without it the switch is off. */
+    private void updateBannerSwitch() {
+        CompoundButton sw = findViewById(R.id.switch_recording_banner);
+        if (!Settings.canDrawOverlays(this)) sw.setChecked(false);
+        sw.setOnClickListener(v -> {
+            if (!sw.isChecked() || Settings.canDrawOverlays(this)) return;
+            try {
+                startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        Uri.parse("package:" + getPackageName())));
+            } catch (android.content.ActivityNotFoundException e) {
+                Log.w(TAG, "No overlay permission screen", e);
+                sw.setChecked(false);
+            }
+        });
+    }
+
     private void checkAndRequestPermissions() {
         if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{android.Manifest.permission.RECORD_AUDIO}, PERM_REQ_CODE);
@@ -350,7 +369,7 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    /** For the Stop button while the keyboard records in the background. Android asks at most twice. */
+    /** For the Done and Discard buttons while the keyboard records in the background. Android asks at most twice. */
     private void requestNotifications() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
                 && checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)

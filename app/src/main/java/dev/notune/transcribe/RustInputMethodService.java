@@ -213,6 +213,15 @@ public class RustInputMethodService extends InputMethodService {
         if (current != null && current.isRecording) current.finishCapture();
     }
 
+    /** Ends the recording without transcribing it. */
+    static void discardFromNotification() {
+        if (current == null) return;
+        Context app = current.getApplicationContext();
+        if (current.discardCapture()) {
+            Toast.makeText(app, R.string.ime_recording_kept, Toast.LENGTH_SHORT).show();
+        }
+    }
+
     static void discardPendingText() {
         pendingCommitText = null;
     }
@@ -549,6 +558,7 @@ public class RustInputMethodService extends InputMethodService {
         super.onWindowShown();
         boolean wasVisible = windowVisible;
         windowVisible = true;
+        RecordingService.keyboardVisible(this, true);
         if (quickSwitchBar != null) quickSwitchBar.refresh();
         if (isRecording) {
             // A background recording is still running (record-in-background
@@ -596,9 +606,11 @@ public class RustInputMethodService extends InputMethodService {
             } else if (!stopAccidentalRecording()) {
                 // Default: keep recording in the background. The transcription
                 // is committed on return (or held in pendingCommitText).
+                RecordingService.keyboardVisible(this, false);
                 return;
             }
         }
+        RecordingService.keyboardVisible(this, false);
         releaseAudioFocus();
     }
 
@@ -898,6 +910,7 @@ public class RustInputMethodService extends InputMethodService {
         }
         // Otherwise the user only changed to another keyboard: finish the
         // recording, or hand it to the next instance.
+        if (current == null || current == this) RecordingService.keyboardVisible(this, false);
     }
 
     private void release() {
