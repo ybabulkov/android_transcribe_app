@@ -34,7 +34,7 @@
     <string name="setting_pause_audio_desc">Pause audio while recording</string>
 
     <string name="setting_record_background">Record in background</string>
-    <string name="setting_record_background_desc">Keep recording until you press stop, also in other apps, with another keyboard or with the screen off</string>
+    <string name="setting_record_background_desc">Keep recording until you press stop, also in other apps, with another keyboard or with the screen off. A recording that started by itself stops if you hide the keyboard before saying anything</string>
 
     <string name="setting_auto_stop">Auto-stop after silence</string>
     <string name="setting_auto_stop_desc">End the voice input popup automatically ~2 seconds after you stop speaking</string>
@@ -147,6 +147,7 @@
     <string name="voice_need_mic">Microphone permission required.\nGrant it in the main app.</string>
     <string name="ime_tap_to_record">Tap to record</string>
     <string name="ime_tap_to_stop">Tap to stop</string>
+    <string name="ime_recording_stopped">Recording stopped</string>
     <string name="ime_recording_kept">Stopped. The recording is in the history</string>
     <string name="ime_listening">Listening…</string>
     <string name="ime_need_mic">No microphone permission</string>

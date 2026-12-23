@@ -1,6 +1,7 @@
 package dev.notune.transcribe;
 
 import android.inputmethodservice.InputMethodService;
+import android.view.HapticFeedbackConstants;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.inputmethod.InputConnection;
@@ -9,6 +10,7 @@ import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.ProgressBar;
+import android.widget.Toast;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
@@ -74,6 +76,9 @@ public class RustInputMethodService extends InputMethodService {
     private boolean viewIsNight = false;
     private Handler mainHandler;
     private boolean isRecording = false;
+    // The recording began because the keyboard opened, not by a tap, and
+    // nobody is known to have said anything yet.
+    private boolean maybeAccidental = false;
     // True from the moment capture is stopped until the session ends (text
     // delivered, canceled or failed). Set synchronously in finishCapture():
     // the "Transcribing..." status only arrives later from the worker thread,
@@ -471,6 +476,7 @@ public class RustInputMethodService extends InputMethodService {
             audioPauser.request(this);
             pauseAudioActive = true;
         }
+        maybeAccidental = false;
         currentTake = recordings.newRecording(System.currentTimeMillis());
         startRecording(recordings.audioFile(currentTake).getPath());
         updateRecordButtonUI(true);
@@ -559,6 +565,7 @@ public class RustInputMethodService extends InputMethodService {
                 && checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
                         == PackageManager.PERMISSION_GRANTED) {
             startListening();
+            maybeAccidental = isRecording;
         }
     }
 
@@ -586,13 +593,38 @@ public class RustInputMethodService extends InputMethodService {
                 isTranscribing = stillTranscribing;
                 updateRecordButtonUI(false);
                 if (!stillTranscribing && quickSwitchBar != null) quickSwitchBar.flushPending();
-            } else {
+            } else if (!stopAccidentalRecording()) {
                 // Default: keep recording in the background. The transcription
                 // is committed on return (or held in pendingCommitText).
                 return;
             }
         }
         releaseAudioFocus();
+    }
+
+    /**
+     * The keyboard sometimes opens in place of the regular one. If its
+     * recording began by itself and it is gone before anybody said anything,
+     * nobody wants that recording, or knows that it runs.
+     */
+    private boolean stopAccidentalRecording() {
+        if (!maybeAccidental) return false;
+        maybeAccidental = false;
+        try {
+            if (!cancelUnlessSpoken()) return false;
+        } catch (Throwable t) {
+            Log.w(TAG, "cancelUnlessSpoken failed", t);
+            return false;
+        }
+        if (inputView != null) {
+            inputView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+        }
+        Toast.makeText(getApplicationContext(), R.string.ime_recording_stopped,
+                Toast.LENGTH_SHORT).show();
+        updateRecordButtonUI(false);
+        updateUiState();
+        if (quickSwitchBar != null) quickSwitchBar.flushPending();
+        return true;
     }
 
     @Override
@@ -859,6 +891,8 @@ public class RustInputMethodService extends InputMethodService {
         pendingSwitchBack = false; // Already switched.
         if (isRecording && isStopOnHideEnabled()) {
             discardCapture();
+        } else if (isRecording && stopAccidentalRecording()) {
+            releaseAudioFocus();
         } else if (!isRecording && !isTranscribing) {
             release();
         }
@@ -880,6 +914,8 @@ public class RustInputMethodService extends InputMethodService {
     private native void transcribeRecording(String path);
     private native boolean isTranscriptionRunning();
     private native void cancelRecording();
+    /** False if somebody has spoken: then the recording goes on. */
+    private native boolean cancelUnlessSpoken();
 
     // Called from Rust
     public void onStatusUpdate(String status) {

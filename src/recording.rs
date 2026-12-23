@@ -37,18 +37,25 @@ fn pcm(samples: &[f32]) -> Vec<u8> {
         .collect()
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Signal {
+    Record,
+    Stop,
+    Discard,
+}
+
 /// Appends a growing sample buffer to a WAV file from its own thread.
 /// Dropping it (or [`RecordingWriter::stop`]) writes what is left and ends
 /// the thread without waiting; [`RecordingWriter::finish`] waits for that.
 pub struct RecordingWriter {
-    signal: Arc<(Mutex<bool>, Condvar)>,
+    signal: Arc<(Mutex<Signal>, Condvar)>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl RecordingWriter {
     /// `buffer` must only grow until the writer has finished.
     pub fn start(path: PathBuf, buffer: Arc<Mutex<Vec<f32>>>) -> io::Result<Self> {
-        let signal = Arc::new((Mutex::new(false), Condvar::new()));
+        let signal = Arc::new((Mutex::new(Signal::Record), Condvar::new()));
         let thread_signal = signal.clone();
         let thread = std::thread::Builder::new()
             .name("recording-writer".into())
@@ -64,8 +71,21 @@ impl RecordingWriter {
     }
 
     pub fn stop(&self) {
-        *self.signal.0.lock().unwrap() = true;
-        self.signal.1.notify_all();
+        self.end(Signal::Stop);
+    }
+
+    /// Ends the recording and deletes its file.
+    pub fn discard(self) {
+        self.end(Signal::Discard);
+    }
+
+    /// Only the first signal counts; the thread is done after it.
+    fn end(&self, how: Signal) {
+        let mut signal = self.signal.0.lock().unwrap();
+        if *signal == Signal::Record {
+            *signal = how;
+            self.signal.1.notify_all();
+        }
     }
 
     /// Returns once the whole recording is on disk.
@@ -86,7 +106,7 @@ impl Drop for RecordingWriter {
 fn write_until_stopped(
     path: &Path,
     buffer: &Mutex<Vec<f32>>,
-    signal: &(Mutex<bool>, Condvar),
+    signal: &(Mutex<Signal>, Condvar),
 ) -> io::Result<()> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
@@ -95,11 +115,11 @@ fn write_until_stopped(
     file.write_all(&wav_header(0))?;
     let mut written = 0;
     loop {
-        let stopped = {
+        let signaled = {
             let guard = signal.0.lock().unwrap();
             *signal
                 .1
-                .wait_timeout_while(guard, FLUSH_INTERVAL, |stop| !*stop)
+                .wait_timeout_while(guard, FLUSH_INTERVAL, |s| *s == Signal::Record)
                 .unwrap()
                 .0
         };
@@ -113,15 +133,14 @@ fn write_until_stopped(
             file.write_all(&wav_header(written))?;
             file.seek(SeekFrom::End(0))?;
         }
-        if stopped {
-            break;
+        match signaled {
+            Signal::Record => {}
+            Signal::Stop if written >= MIN_SAMPLES => return Ok(()),
+            Signal::Stop | Signal::Discard => break,
         }
     }
     drop(file);
-    if written < MIN_SAMPLES {
-        fs::remove_file(path)?;
-    }
-    Ok(())
+    fs::remove_file(path)
 }
 
 /// Reads the 16 kHz mono 16-bit WAV files this module writes. The audio is
@@ -202,6 +221,21 @@ mod tests {
         let samples = load(&path).unwrap();
         assert_eq!(samples.len(), 21_000);
         assert!((samples[20_999] + 0.25).abs() < 1e-3);
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_discarded_recording_leaves_no_file() {
+        let path = temp_path("discard");
+        let buffer = Arc::new(Mutex::new(vec![0.25; 5 * MIN_SAMPLES]));
+        let mut writer = RecordingWriter::start(path.clone(), buffer).unwrap();
+        let thread = writer.thread.take().unwrap();
+        while !path.exists() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        writer.discard();
+        thread.join().unwrap();
+        assert!(!path.exists());
         fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 

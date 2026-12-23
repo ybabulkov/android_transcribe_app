@@ -110,3 +110,16 @@ pub unsafe extern "system" fn Java_dev_notune_transcribe_RustInputMethodService_
         voice_session::cancel_recording(env, state);
     }
 }
+
+#[no_mangle]
+pub unsafe extern "system" fn Java_dev_notune_transcribe_RustInputMethodService_cancelUnlessSpoken(
+    env: JNIEnv,
+    _class: JClass,
+) -> jboolean {
+    let mut guard = IME_STATE.lock().unwrap();
+    jboolean::from(
+        guard
+            .as_mut()
+            .is_some_and(|state| voice_session::cancel_unless_spoken(env, state)),
+    )
+}

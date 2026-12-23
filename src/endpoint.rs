@@ -35,15 +35,16 @@ const TRIM_MARGIN: usize = 16_000;
 /// Quiet stretches shorter than this are left alone.
 const MIN_TRIM: usize = 2 * 16_000;
 
-/// The part of a finished recording worth transcribing. Long quiet stretches
-/// before the first and after the last speech are cut, keeping a margin:
-/// after ~10 s of quiet the model drops or garbles a short phrase, and it
-/// invents sentences in long trailing silence (the user paused before
-/// speaking, or forgot to stop). Unlike the live endpointer, the noise floor
-/// is taken over the whole recording, so speech right at the start still
-/// stands out. Empty if the recording is digital silence only; the whole
-/// recording if no speech is found (very quiet speech is left to the model).
-pub fn speech_range(samples: &[f32]) -> std::ops::Range<usize> {
+/// Ignored at the start by [`contains_speech`] (300 ms).
+const FADE_IN: usize = 4_800;
+/// A word has this many voiced frames (200 ms)...
+const MIN_WORD: usize = 10;
+/// ...within this many frames (500 ms).
+const WORD_WINDOW: usize = 25;
+
+/// Which 20 ms frames of a finished stretch of audio stand out from its
+/// background. None if it is digital silence only.
+fn voiced_frames(samples: &[f32]) -> Option<Vec<bool>> {
     let mut prev: Option<f32> = None;
     let smoothed: Vec<Option<f32>> = samples
         .chunks(FRAME)
@@ -62,14 +63,42 @@ pub fn speech_range(samples: &[f32]) -> std::ops::Range<usize> {
 
     let mut live: Vec<f32> = smoothed.iter().flatten().copied().collect();
     if live.is_empty() {
-        return 0..0;
+        return None;
     }
     live.sort_by(|a, b| a.total_cmp(b));
     let floor = live[((live.len() - 1) as f32 * FLOOR_PERCENTILE) as usize];
 
+    let voiced = |s: f32| s > floor + SPEECH_DB && s > MIN_SPEECH_DB;
+    Some(smoothed.iter().map(|s| s.is_some_and(voiced)).collect())
+}
+
+/// Whether somebody has said something, if only a word. Takes more than the
+/// live endpointer does: the bumps of a finger opening or hiding the keyboard
+/// are not speech, and neither is the microphone fading in.
+pub fn contains_speech(samples: &[f32]) -> bool {
+    let samples = &samples[FADE_IN.min(samples.len())..];
+    voiced_frames(samples).is_some_and(|voiced| {
+        voiced
+            .windows(WORD_WINDOW.min(voiced.len()))
+            .any(|w| w.iter().filter(|v| **v).count() >= MIN_WORD)
+    })
+}
+
+/// The part of a finished recording worth transcribing. Long quiet stretches
+/// before the first and after the last speech are cut, keeping a margin:
+/// after ~10 s of quiet the model drops or garbles a short phrase, and it
+/// invents sentences in long trailing silence (the user paused before
+/// speaking, or forgot to stop). Unlike the live endpointer, the noise floor
+/// is taken over the whole recording, so speech right at the start still
+/// stands out. Empty if the recording is digital silence only; the whole
+/// recording if no speech is found (very quiet speech is left to the model).
+pub fn speech_range(samples: &[f32]) -> std::ops::Range<usize> {
+    let Some(voiced) = voiced_frames(samples) else {
+        return 0..0;
+    };
+
     let (mut first, mut last, mut run) = (None, 0, 0);
-    for (i, s) in smoothed.iter().enumerate() {
-        let voiced = s.is_some_and(|s| s > floor + SPEECH_DB && s > MIN_SPEECH_DB);
+    for (i, voiced) in voiced.into_iter().enumerate() {
         run = if voiced { run + 1 } else { 0 };
         if run >= MIN_VOICED_RUN as usize {
             first.get_or_insert(i + 1 - run);
@@ -183,5 +212,58 @@ impl Endpointer {
     /// Milliseconds of audio since the last speech (since the start if none).
     pub fn silence_ms(&self) -> u64 {
         (self.frames - self.last_voice_frame) * FRAME as u64 * 1000 / SAMPLE_RATE
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Noise of the given level, repeatable.
+    fn noise(ms: usize, db: f32, seed: u32) -> Vec<f32> {
+        let mut x = seed;
+        let amplitude = 10f32.powf(db / 20.0) * 3f32.sqrt();
+        (0..ms * 16)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                (x as f32 / u32::MAX as f32 * 2.0 - 1.0) * amplitude
+            })
+            .collect()
+    }
+
+    fn sounds(parts: &[(usize, f32)]) -> Vec<f32> {
+        parts
+            .iter()
+            .enumerate()
+            .flat_map(|(i, (ms, db))| noise(*ms, *db, 7 + i as u32))
+            .collect()
+    }
+
+    #[test]
+    fn nobody_spoke() {
+        assert!(!contains_speech(&[]));
+        assert!(!contains_speech(&[0.0; 100]));
+        assert!(!contains_speech(&vec![0.0; 80_000]));
+        for room in [-70.0, -50.0, -30.0] {
+            assert!(!contains_speech(&sounds(&[(400, room)])));
+            assert!(!contains_speech(&sounds(&[(5000, room)])));
+        }
+    }
+
+    #[test]
+    fn bumps_and_a_fade_in_are_not_speech() {
+        let bumps = [(100, -20.0), (1500, -60.0), (100, -20.0)];
+        assert!(!contains_speech(&sounds(&bumps)));
+        assert!(!contains_speech(&sounds(&[(250, -80.0), (1000, -50.0)])));
+    }
+
+    #[test]
+    fn a_word_is_speech() {
+        for room in [-70.0, -45.0] {
+            let word = [(1000, room), (260, room + 20.0), (800, room)];
+            assert!(contains_speech(&sounds(&word)));
+        }
     }
 }

@@ -8,7 +8,7 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use jni::objects::{GlobalRef, JClass, JObject, JString};
 use jni::{JNIEnv, JavaVM};
 
-use crate::endpoint::Endpointer;
+use crate::endpoint::{self, Endpointer};
 use crate::engine;
 use crate::live::{self, LiveSession};
 use crate::recording::{self, RecordingWriter};
@@ -18,6 +18,10 @@ use crate::recording::{self, RecordingWriter};
 const AUTO_STOP_SILENCE_MS: u64 = 2000;
 /// If no speech is ever detected, auto-stop after this long.
 const AUTO_STOP_NO_SPEECH_MS: u64 = 8000;
+
+/// A recording without speech is only deleted if it is shorter than this
+/// (15 s at 16 kHz). A longer one may hold speech too quiet to be noticed.
+const ACCIDENT_MAX_SAMPLES: usize = 15 * 16_000;
 
 pub struct SendStream(#[allow(dead_code)] pub cpal::Stream);
 unsafe impl Send for SendStream {}
@@ -471,7 +475,30 @@ fn spawn_transcription(
         .map(|_| ())
 }
 
-pub fn cancel_recording(mut env: JNIEnv, state: &mut VoiceSessionState) {
+/// Cancels the recording if nobody has said anything yet, and deletes it if
+/// it is short. Returns false if somebody has: then it goes on.
+pub fn cancel_unless_spoken(env: JNIEnv, state: &mut VoiceSessionState) -> bool {
+    let short = {
+        let samples = state.audio_buffer.lock().unwrap();
+        if endpoint::contains_speech(&samples) {
+            return false;
+        }
+        samples.len() < ACCIDENT_MAX_SAMPLES
+    };
+    if short {
+        if let Some(writer) = state.writer.take() {
+            writer.discard();
+        }
+    }
+    end_without_text(env, state, if short { "Discarded" } else { "Canceled" });
+    true
+}
+
+pub fn cancel_recording(env: JNIEnv, state: &mut VoiceSessionState) {
+    end_without_text(env, state, "Canceled");
+}
+
+fn end_without_text(mut env: JNIEnv, state: &mut VoiceSessionState, status: &str) {
     state.session_active.store(false, Ordering::SeqCst);
     *state.stream.lock().unwrap() = None;
     // Writes the rest of the audio to disk in the background.
@@ -479,5 +506,5 @@ pub fn cancel_recording(mut env: JNIEnv, state: &mut VoiceSessionState) {
     // Stops the transcription and drops its text.
     state.live = None;
     state.audio_buffer = Default::default();
-    notify_status(&mut env, state.target_ref.as_obj(), "Canceled");
+    notify_status(&mut env, state.target_ref.as_obj(), status);
 }
