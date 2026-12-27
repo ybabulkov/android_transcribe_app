@@ -400,6 +400,22 @@ public class ModelStoreTest {
     }
 
     @Test
+    public void tinyAsrIsABulgarianOnlyModelAndTheDefaultForBulgarian() {
+        String tiny = ModelStore.TINY_MODEL_FILE;
+        assertTrue(ModelStore.isModelFile(tiny));
+        assertFalse(ModelStore.isModelFile("other.tzf"));
+        assertEquals("TinyASR", ModelStore.shortModelLabel(tiny, "Built-in"));
+        assertEquals("bg-BG", ModelStore.spokenLanguage(tiny, "en-US"));
+        java.util.List<String> imported = java.util.Collections.singletonList(tiny);
+        assertEquals("", ModelStore.modelForLanguage("en-US", tiny, tiny, true, imported));
+        assertEquals(tiny, ModelStore.modelForLanguage("bg-BG", "", tiny, true, imported));
+        assertTrue(ModelStore.becomesDefault(""));
+        assertTrue(ModelStore.becomesDefault("auto"));
+        assertTrue(ModelStore.becomesDefault("bg-BG"));
+        assertFalse(ModelStore.becomesDefault("en-US"));
+    }
+
+    @Test
     public void englishLeavesTheBulgarianOnlyModelAndBulgarianReturnsToIt() {
         java.util.List<String> imported = java.util.Arrays.asList("bgmasr.onnx", "whisper.gguf");
         assertEquals("", ModelStore.modelForLanguage("en-US", "bgmasr.onnx", "", true, imported));

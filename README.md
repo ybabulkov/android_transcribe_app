@@ -8,7 +8,7 @@ A community fork of [notune/android_transcribe_app](https://github.com/notune/an
 Everything runs on your phone. No account, no cloud, no internet permission.
 
 [![Latest release](https://img.shields.io/github/v/release/ybabulkov/android_transcribe_app?label=download&style=for-the-badge&color=4c6ef5)](https://github.com/ybabulkov/android_transcribe_app/releases/latest)
-[![License: MIT](https://img.shields.io/badge/license-MIT-2f9e44?style=for-the-badge)](LICENSE)
+[![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-2f9e44?style=for-the-badge)](LICENSE)
 [![Upstream](https://img.shields.io/badge/based%20on-notune%2Fandroid__transcribe__app-555?style=for-the-badge)](https://github.com/notune/android_transcribe_app)
 
 [<img src=".github/badges/get-it-on-obtainium.png" alt="Get it on Obtainium" height="64">](https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/%7B%22id%22%3A%22dev.notune.transcribe.mod%22%2C%22url%22%3A%22https%3A%2F%2Fgithub.com%2Fybabulkov%2Fandroid_transcribe_app%22%2C%22author%22%3A%22ybabulkov%22%2C%22name%22%3A%22Offline%20Voice%20Input%20(Mod)%22%2C%22additionalSettings%22%3A%22%7B%5C%22apkFilterRegEx%5C%22%3A%5C%22no_model%5C%22%2C%5C%22invertAPKFilter%5C%22%3Atrue%7D%22%7D)
@@ -175,6 +175,10 @@ Under **Manage speech models** (or the ⚙ chip) you can import any [transcribe.
 
 **Supported languages (Canary / Parakeet):** Bulgarian, Croatian, Czech, Danish, Dutch, English, Estonian, Finnish, French, German, Greek, Hungarian, Italian, Latvian, Lithuanian, Maltese, Polish, Portuguese, Romanian, Slovak, Slovenian, Spanish, Swedish, Russian, Ukrainian. Whisper models add many more.
 
+#### Bulgarian speech with TinyASR
+
+The standard build includes [TinyASR](https://github.com/dkaraush/tinyasr) (41 MB) and uses it for Bulgarian by default. On first start it is selected unless another language is set; tapping **EN** switches to Canary and **BG** back to TinyASR. It knows no English, so English words inside a Bulgarian sentence come out unreliably. Its authors report a word error rate of 9.2% on FLEURS Bulgarian.
+
 #### Bulgarian speech with bgmasr
 
 The standard build supports `bgmasr-bg-int8.onnx`, a 357 MB ONNX conversion of [monydochev/bgmasr](https://huggingface.co/monydochev/bgmasr). It transcribes Bulgarian offline and writes numbers as words.
@@ -233,9 +237,10 @@ The Canary GGUF (~1.1 GB) is downloaded from Hugging Face on the first `standard
 ## 🙏 Credits
 
 - **Original app:** [Offline Voice Input](https://github.com/notune/android_transcribe_app) by **Noah Mühl (notune)**. This mod wouldn't exist without it. If you want the official, Play Store / F-Droid version, use upstream.
+- **Speech engine and model for Bulgarian:** [TinyASR](https://github.com/dkaraush/tinyasr) by dkaraush and Telegram, GPL-3.0-or-later; it uses [Silero VAD](https://github.com/snakers4/silero-vad) (MIT).
 - **Speech model:** [Canary 1B v2](https://huggingface.co/nvidia/canary-1b-v2) by NVIDIA, licensed [CC-BY 4.0](https://creativecommons.org/licenses/by/4.0/). GGUF conversion by [handy-computer](https://huggingface.co/handy-computer/canary-1b-v2-gguf).
 - **Inference backend:** [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp) by CJ Pais / Handy Computer.
 
 ## License
 
-[MIT](LICENSE), same as upstream. Copyright notices of the original author are kept.
+[GPL-3.0-or-later](LICENSE), because the app includes [TinyASR](https://github.com/dkaraush/tinyasr), which is GPL. The code from the original app stays available under its own [MIT license](LICENSE-MIT), whose copyright notice is kept.

@@ -144,10 +144,22 @@ public final class QuickSwitchBarHelper {
             chip.setOnClickListener(v -> onModelTapped(key, false));
             chip.setOnLongClickListener(v -> onModelTapped(key, true));
             modelChips.addView(chip);
+            if (state == ChipState.ACTIVE) modelChips.post(() -> scrollIntoView(chip));
         }
 
         styleLanguageChip(chipBg, R.string.quick_lang_bg, ModelStore.LANG_BG, activeLang);
         styleLanguageChip(chipEn, R.string.quick_lang_en, ModelStore.LANG_EN, activeLang);
+    }
+
+    /** Scrolls the model row just far enough to show the whole chip. */
+    private void scrollIntoView(View chip) {
+        if (chip.getParent() != modelChips) return; // replaced by a later refresh
+        View row = (View) modelChips.getParent();
+        int left = modelChips.getLeft() + chip.getLeft();
+        int right = modelChips.getLeft() + chip.getRight();
+        int visible = row.getWidth() - row.getPaddingLeft() - row.getPaddingRight();
+        if (right > row.getScrollX() + visible) row.scrollTo(right - visible, 0);
+        if (left < row.getScrollX()) row.scrollTo(left, 0);
     }
 
     private void styleLanguageChip(TextView chip, int labelRes, String tag, String activeLang) {
@@ -234,7 +246,7 @@ public final class QuickSwitchBarHelper {
     /** See {@link #onModelTapped(String, boolean)}. */
     private boolean onLanguageTapped(String tag, boolean forNext) {
         String activeModel = ModelStore.activeModel(themedContext);
-        if (ModelStore.isOnnxModel(activeModel)) {
+        if (ModelStore.isBulgarianOnly(activeModel)) {
             ModelStore.rememberBulgarianModel(themedContext, activeModel);
         }
         String model = ModelStore.modelForLanguage(themedContext, tag);
@@ -258,7 +270,7 @@ public final class QuickSwitchBarHelper {
     /** Selects a language (and a model that knows it) without counting as a chip tap. */
     public void selectLanguage(String tag) {
         String activeModel = ModelStore.activeModel(themedContext);
-        if (ModelStore.isOnnxModel(activeModel)) {
+        if (ModelStore.isBulgarianOnly(activeModel)) {
             ModelStore.rememberBulgarianModel(themedContext, activeModel);
         }
         select(ModelStore.modelForLanguage(themedContext, tag), tag, false);

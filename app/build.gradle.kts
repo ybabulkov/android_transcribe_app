@@ -1,5 +1,6 @@
 import java.io.FileInputStream
 import java.security.MessageDigest
+import java.util.zip.GZIPInputStream
 
 plugins {
     id("com.android.application")
@@ -18,8 +19,8 @@ android {
         applicationId = "dev.notune.transcribe.mod"
         minSdk = 26
         targetSdk = 36
-        versionCode = 33
-        versionName = "0.2.4-mod.9"
+        versionCode = 34
+        versionName = "0.2.4-mod.10"
         // Set by `ship apk`, so the app info shows exactly which build is installed.
         versionNameSuffix = (project.findProperty("shipStamp") as String?)?.let { " ($it)" }
         ndk {
@@ -339,7 +340,44 @@ val downloadModels by tasks.registering {
     }
 }
 
-// Only the standard flavor bundles the model; fdroid builds never download it.
+// TinyASR, the small model for Bulgarian (GPL-3.0-or-later). Published gzipped;
+// stored unzipped, since the APK compresses its assets itself.
+// Keep the name in sync with ModelStore.TINY_MODEL_FILE.
+val tinyModel = ModelFile("tinyasr-bg.tzf",
+    "e368b3d48c6cf6d33f7b601eda3eed32c29240ac84ee03950daedcc41e4f9eb3")
+val tinyModelUrl = "https://raw.githubusercontent.com/dkaraush/tinyasr/" +
+    "39021c5372df3d311c9968583c60331e03ab097b/models/bg-sr-hr-bs-sl-mk.tzf.gz"
+
+val downloadTinyModel by tasks.registering {
+    description = "Download the TinyASR speech model"
+    group = "build"
+
+    val dest = rootProject.file("model_assets/src/main/assets/bundled-models/${tinyModel.name}")
+    outputs.dir(dest.parentFile)
+
+    doLast {
+        fun hash() = MessageDigest.getInstance("SHA-256").digest(dest.readBytes())
+            .joinToString("") { "%02x".format(it) }
+        if (dest.exists() && hash() == tinyModel.sha256) return@doLast
+        dest.parentFile.mkdirs()
+        val gz = File(temporaryDir, "model.gz")
+        val exitCode = ProcessBuilder("curl", "-L", "-f", "-o", gz.absolutePath, tinyModelUrl)
+            .inheritIO().start().waitFor()
+        if (exitCode != 0) {
+            throw GradleException("Failed to download ${tinyModel.name} (curl exit code $exitCode)")
+        }
+        GZIPInputStream(gz.inputStream()).use { input ->
+            dest.outputStream().use { input.copyTo(it) }
+        }
+        gz.delete()
+        if (hash() != tinyModel.sha256) {
+            dest.delete()
+            throw GradleException("Checksum verification failed for ${tinyModel.name}")
+        }
+    }
+}
+
+// Only the standard flavor bundles the models; fdroid builds never download them.
 tasks.matching { it.name.matches(Regex("preStandard\\w*Build")) }.configureEach {
-    dependsOn(downloadModels)
+    dependsOn(downloadModels, downloadTinyModel)
 }

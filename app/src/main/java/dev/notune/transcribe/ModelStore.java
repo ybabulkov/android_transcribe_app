@@ -4,9 +4,12 @@ import android.content.Context;
 import android.util.Log;
 
 import java.io.File;
+import java.io.FileNotFoundException;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -15,7 +18,7 @@ import java.util.Map;
 
 /**
  * Which speech models the app can use: the bundled Canary model (absent in
- * F-Droid builds) and models imported into {@code files/models/}. The
+ * F-Droid builds), TinyASR (copied from the APK on first start) and models imported into {@code files/models/}. The
  * selection is the {@code active_model} marker file read by the Rust engine
  * loader: the file name of an imported model, absent/empty = bundled model.
  */
@@ -26,6 +29,9 @@ public final class ModelStore {
     private static final String LAST_EXPLICIT_LANGUAGE_FILE = "last_explicit_language";
     /** The Bulgarian-only model to go back to when Bulgarian is picked again. */
     private static final String BULGARIAN_MODEL_FILE = "bulgarian_model";
+
+    /** TinyASR, the small bundled model for Bulgarian (tinyModel in app/build.gradle.kts). */
+    static final String TINY_MODEL_FILE = "tinyasr-bg.tzf";
 
     /** Languages the quick switcher offers (BCP-47 tags the engine understands). */
     public static final String LANG_BG = "bg-BG";
@@ -68,7 +74,7 @@ public final class ModelStore {
         return builtin;
     }
 
-    /** Asset directory of ONNX models baked in with -PbundleOnnx (app/build.gradle.kts). */
+    /** Asset directory of TinyASR and of ONNX models baked in with -PbundleOnnx (app/build.gradle.kts). */
     static final String BUNDLED_ASSET_DIR = "bundled-models";
 
     /**
@@ -94,6 +100,43 @@ public final class ModelStore {
             Log.w(TAG, "Failed to list bundled ONNX models", e);
         }
         return pending;
+    }
+
+    /**
+     * Copies TinyASR out of the APK the first time the app runs with it and
+     * makes it the model for Bulgarian; it becomes the active one unless
+     * another language is set, which it can't do. Happens once: a later
+     * delete or choice of another model stays.
+     */
+    public static void installTinyModel(Context ctx) {
+        if (bundledMarker(ctx, TINY_MODEL_FILE).exists()) return;
+        File dest = new File(modelsDir(ctx), TINY_MODEL_FILE);
+        File tmp = new File(modelsDir(ctx), TINY_MODEL_FILE + ".part");
+        try (InputStream in = ctx.getAssets().open(BUNDLED_ASSET_DIR + "/" + TINY_MODEL_FILE)) {
+            Files.copy(in, tmp.toPath(), StandardCopyOption.REPLACE_EXISTING);
+        } catch (FileNotFoundException e) {
+            return; // F-Droid builds don't bundle it
+        } catch (IOException e) {
+            Log.e(TAG, "Failed to install TinyASR", e);
+            tmp.delete();
+            return;
+        }
+        if (!tmp.renameTo(dest)) {
+            tmp.delete();
+            return;
+        }
+        rememberBulgarianModel(ctx, TINY_MODEL_FILE);
+        if (becomesDefault(activeLanguage(ctx))) {
+            setActiveModel(ctx, TINY_MODEL_FILE);
+            setActiveLanguage(ctx, LANG_BG);
+        }
+        markBundledInstalled(ctx, TINY_MODEL_FILE);
+    }
+
+    /** True if TinyASR should take over from the model used so far with {@code language}. */
+    static boolean becomesDefault(String language) {
+        return language.isEmpty() || language.equalsIgnoreCase("auto")
+                || language.toLowerCase(Locale.ROOT).startsWith("bg");
     }
 
     public static void markBundledInstalled(Context ctx, String name) {
@@ -137,11 +180,16 @@ public final class ModelStore {
 
     static boolean isModelFile(String name) {
         return name != null && (name.toLowerCase(Locale.ROOT).endsWith(".gguf")
-                || isOnnxModel(name));
+                || isBulgarianOnly(name));
     }
 
     static boolean isOnnxModel(String name) {
         return name.toLowerCase(Locale.ROOT).endsWith(".onnx");
+    }
+
+    /** True for the models that only know Bulgarian: bgmasr and TinyASR. */
+    static boolean isBulgarianOnly(String name) {
+        return isOnnxModel(name) || name.equals(TINY_MODEL_FILE);
     }
 
     /** The selected imported model, or "" for the bundled one. */
@@ -255,16 +303,16 @@ public final class ModelStore {
     }
 
     /**
-     * The language a transcript comes out in: bgmasr models only know
-     * Bulgarian, whatever the language setting says.
+     * The language a transcript comes out in: bgmasr and TinyASR only
+     * know Bulgarian, whatever the language setting says.
      */
     public static String spokenLanguage(String model, String language) {
-        return isOnnxModel(model) ? LANG_BG : language;
+        return isBulgarianOnly(model) ? LANG_BG : language;
     }
 
     /** Remembers a Bulgarian-only {@code model} the user picked; another model forgets it. */
     public static void rememberBulgarianModel(Context ctx, String model) {
-        writeFile(new File(ctx.getFilesDir(), BULGARIAN_MODEL_FILE), isOnnxModel(model) ? model : "");
+        writeFile(new File(ctx.getFilesDir(), BULGARIAN_MODEL_FILE), isBulgarianOnly(model) ? model : "");
     }
 
     /**
@@ -283,9 +331,9 @@ public final class ModelStore {
         if (LANG_BG.equals(language)) {
             return imported.contains(bulgarianModel) ? bulgarianModel : active;
         }
-        if (!isOnnxModel(active) || hasBuiltin) return isOnnxModel(active) ? "" : active;
+        if (!isBulgarianOnly(active) || hasBuiltin) return isBulgarianOnly(active) ? "" : active;
         for (String name : imported) {
-            if (!isOnnxModel(name)) return name;
+            if (!isBulgarianOnly(name)) return name;
         }
         return active;
     }
@@ -300,6 +348,7 @@ public final class ModelStore {
         if (fileName == null || fileName.isEmpty()) return builtinFallback;
         String base = fileName;
         if (isOnnxModel(base) && base.toLowerCase(Locale.ROOT).contains("bgmasr")) return "BG+";
+        if (base.equals(TINY_MODEL_FILE)) return "TinyASR";
         if (isModelFile(base)) {
             base = base.substring(0, base.length() - 5);
         }

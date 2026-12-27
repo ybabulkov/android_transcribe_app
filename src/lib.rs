@@ -13,5 +13,6 @@ pub mod recog_service;
 pub mod recognize;
 pub mod recording;
 pub mod subtitle;
+mod tiny_engine;
 pub mod transcribe_file;
 pub mod voice_session;

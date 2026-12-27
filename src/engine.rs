@@ -1,4 +1,4 @@
-//! Loads and serves GGUF and bgmasr ONNX speech models.
+//! Loads and serves GGUF, bgmasr ONNX and TinyASR speech models.
 //!
 //! The engine is a process-wide singleton behind `Arc<Mutex<..>>`: a
 //! transcribe.cpp session may only be used by one thread at a time, which the
@@ -16,7 +16,7 @@ use std::time::{Duration, Instant, SystemTime};
 use jni::objects::{GlobalRef, JObject};
 use jni::JNIEnv;
 
-use crate::{assets, ctc_engine::CtcEngine, ggml_hooks::AbortFlag};
+use crate::{assets, ctc_engine::CtcEngine, ggml_hooks::AbortFlag, tiny_engine::TinyEngine};
 
 /// File in filesDir naming the imported model (a file under `models/`) to use
 /// instead of the bundled model. Absent or empty = bundled model.
@@ -73,6 +73,7 @@ enum Backend {
         whisper_turbo: bool,
     },
     Ctc(CtcEngine),
+    Tiny(TinyEngine),
 }
 
 /// A loaded session plus the options applied to every run.
@@ -147,6 +148,11 @@ fn is_onnx_model(path: &Path) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("onnx"))
 }
 
+fn is_tiny_model(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("tzf"))
+}
+
 /// True for models that cannot run without a language hint (Canary). Mirrors
 /// `ModelStore.isCanaryModel`.
 fn model_needs_language(model_path: &Path) -> bool {
@@ -190,6 +196,8 @@ impl Engine {
         let started = Instant::now();
         let backend = if is_onnx_model(model_path) {
             Backend::Ctc(CtcEngine::load(model_path, threads as usize)?)
+        } else if is_tiny_model(model_path) {
+            Backend::Tiny(TinyEngine::load(model_path, threads as usize)?)
         } else {
             read_ahead(model_path);
             Self::load_gguf(model_path, translate, threads)?
@@ -272,6 +280,7 @@ impl Engine {
     fn ready_status(&self) -> &'static str {
         match &self.backend {
             Backend::Ctc(_)
+            | Backend::Tiny(_)
             | Backend::Transcribe {
                 task: transcribe_cpp::Task::Transcribe,
                 ..
@@ -282,7 +291,7 @@ impl Engine {
             } if self.translate => {
                 "Ready (note: Whisper Turbo translates poorly; use another Whisper)"
             }
-            Backend::Ctc(_)
+            Backend::Ctc(_) | Backend::Tiny(_)
                 if self.language.as_deref().is_some_and(|lang| {
                     !lang
                         .get(..2)
@@ -315,7 +324,7 @@ impl Engine {
     /// could come out in a different one).
     pub(crate) fn supports_live(&self) -> bool {
         match &self.backend {
-            Backend::Ctc(_) => true,
+            Backend::Ctc(_) | Backend::Tiny(_) => true,
             Backend::Transcribe { task, run_ext, .. } => {
                 *task == transcribe_cpp::Task::Transcribe
                     && run_ext.is_none()
@@ -386,6 +395,7 @@ impl Engine {
     fn run(&mut self, samples: &[f32]) -> Result<String, String> {
         let (session, task, run_ext) = match &mut self.backend {
             Backend::Ctc(engine) => return engine.transcribe(samples),
+            Backend::Tiny(engine) => return engine.transcribe(samples),
             Backend::Transcribe {
                 session,
                 task,

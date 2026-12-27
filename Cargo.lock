@@ -65,6 +65,7 @@ dependencies = [
  "once_cell",
  "ort",
  "serde_json",
+ "tinyasr",
  "transcribe-cpp",
 ]
 
@@ -825,6 +826,10 @@ dependencies = [
  "quote",
  "syn",
 ]
+
+[[package]]
+name = "tinyasr"
+version = "0.1.0"
 
 [[package]]
 name = "toml_datetime"

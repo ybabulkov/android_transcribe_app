@@ -18,6 +18,7 @@ public class App extends Application {
         super.onCreate();
         ThemePrefs.apply(this);
         DynamicColors.applyToActivitiesIfAvailable(this);
+        ModelStore.installTinyModel(this);
         try {
             new RecordingStore(getFilesDir()).importOldFiles();
         } catch (IOException e) {
